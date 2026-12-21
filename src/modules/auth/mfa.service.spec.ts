@@ -93,6 +93,19 @@ describe('MfaService', () => {
     await expect(mfaService.verify(adminId, wrongCode)).rejects.toBeInstanceOf(InvalidMfaCodeException);
   });
 
+  it('reutiliza a chave pendente e só permite verificar após concluir o cadastro', async () => {
+    const adminId = await createAdminFixture();
+    const initial = await mfaService.setup(adminId);
+    const repeated = await mfaService.setup(adminId);
+    expect(repeated.secret).toBe(initial.secret);
+    const code = await generate({ secret: initial.secret });
+    await expect(mfaService.verify(adminId, code)).rejects.toBeInstanceOf(InvalidMfaCodeException);
+    await mfaService.enable(adminId, code);
+    await expect(mfaService.setup(adminId)).rejects.toMatchObject({ status: 409 });
+    await expect(mfaService.enable(adminId, code)).rejects.toMatchObject({ status: 409 });
+    await expect(mfaService.verify(adminId, await generate({ secret: initial.secret }))).resolves.toBeUndefined();
+  });
+
   it('verify sem mfaSecret configurado (setup nunca chamado) rejeita', async () => {
     const adminId = await createAdminFixture();
     await expect(mfaService.verify(adminId, '123456')).rejects.toBeInstanceOf(InvalidMfaCodeException);

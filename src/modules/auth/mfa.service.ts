@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import * as QRCode from 'qrcode';
 import { PrismaService } from '../../prisma/prisma.service';
 import { decryptMfaSecret, encryptMfaSecret } from '../../common/crypto/mfa-crypto.util';
@@ -18,40 +18,53 @@ export class MfaService {
   constructor(private readonly prisma: PrismaService) {}
 
   async setup(adminUserId: string): Promise<MfaSetupResult> {
-    const admin = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: adminUserId } });
-    const secret = generateTotpSecret();
+    let admin = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: adminUserId } });
+    if (admin.mfaEnabled) throw this.alreadyConfigured();
+    if (admin.status !== 'ACTIVE') throw new InvalidMfaCodeException();
+
+    // Reuse a pending enrollment when the browser reloads or retries a request.
+    if (!admin.mfaSecret) {
+      await this.prisma.adminUser.updateMany({
+        where: { id: adminUserId, mfaEnabled: false, mfaSecret: null, status: 'ACTIVE' },
+        data: { mfaSecret: encryptMfaSecret(generateTotpSecret()) },
+      });
+      admin = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: adminUserId } });
+    }
+    if (admin.mfaEnabled) throw this.alreadyConfigured();
+    if (!admin.mfaSecret || admin.status !== 'ACTIVE') throw new InvalidMfaCodeException();
+    const secret = decryptMfaSecret(admin.mfaSecret);
     const otpauthUrl = buildOtpauthUrl(secret, admin.email, TOTP_ISSUER);
     const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl);
-
-    await this.prisma.adminUser.update({
-      where: { id: adminUserId },
-      data: { mfaSecret: encryptMfaSecret(secret) },
-    });
-
     return { secret, otpauthUrl, qrCodeDataUrl };
   }
 
   async enable(adminUserId: string, code: string): Promise<void> {
-    await this.assertValidCode(adminUserId, code);
-    await this.prisma.adminUser.update({ where: { id: adminUserId }, data: { mfaEnabled: true } });
+    const admin = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: adminUserId } });
+    if (admin.mfaEnabled) throw this.alreadyConfigured();
+    await this.assertValidCode(admin, code);
+    const result = await this.prisma.adminUser.updateMany({
+      where: { id: adminUserId, mfaEnabled: false, mfaSecret: admin.mfaSecret, status: 'ACTIVE' },
+      data: { mfaEnabled: true },
+    });
+    if (result.count !== 1) throw this.alreadyConfigured();
   }
 
   async verify(adminUserId: string, code: string): Promise<void> {
-    await this.assertValidCode(adminUserId, code);
-  }
-
-  private async assertValidCode(adminUserId: string, code: string): Promise<void> {
     const admin = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: adminUserId } });
-
-    if (!admin.mfaSecret) {
-      throw new InvalidMfaCodeException();
-    }
-
-    const secret = decryptMfaSecret(admin.mfaSecret);
-    const isValid = await verifyTotpCode(secret, code);
-
-    if (!isValid) {
-      throw new InvalidMfaCodeException();
-    }
+    if (!admin.mfaEnabled) throw new InvalidMfaCodeException();
+    await this.assertValidCode(admin, code);
   }
+
+  private async assertValidCode(admin: { mfaSecret: string | null; status: string }, code: string): Promise<void> {
+    if (!admin.mfaSecret || admin.status !== 'ACTIVE') throw new InvalidMfaCodeException();
+    if (!await verifyTotpCode(decryptMfaSecret(admin.mfaSecret), code)) throw new InvalidMfaCodeException();
+  }
+
+  private alreadyConfigured() {
+    return new ConflictException({
+      code: 'MFA_ALREADY_CONFIGURED',
+      message: 'O autenticador já está configurado. Volte ao login e informe o código atual do aplicativo.',
+    });
+  }
+
 }
