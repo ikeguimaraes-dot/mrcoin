@@ -5,6 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../app.module';
+import { UserTokenService } from './user-token.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { encryptCpf, hashCpf } from '../../common/crypto/cpf-crypto.util';
 
@@ -47,6 +48,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app.close();
   await prisma.device.deleteMany({ where: { userId: { in: createdUserIds } } });
+  await prisma.userRefreshToken.deleteMany({ where: { userId: { in: createdUserIds } } });
   await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
   await prisma.$disconnect();
 });
@@ -115,4 +117,21 @@ it('remove o push da conta anterior quando a instalação muda de usuário', asy
   await request(server).post('/devices').set('Authorization', `Bearer ${second.token}`)
     .send({ fingerprint }).expect(200);
   expect(await prisma.device.count({ where: { userId: second.userId, pushToken } })).toBe(0);
+});
+
+it('logout com fingerprint desassocia somente o aparelho correspondente', async () => {
+  const account = await createUser();
+  const tokens = await app.get(UserTokenService).issueTokenPair(account.userId);
+  const fingerprint = `fp-${randomUUID()}`;
+  const otherFingerprint = `fp-${randomUUID()}`;
+  for (const device of [fingerprint, otherFingerprint]) {
+    await request(server).post('/devices').set('Authorization', `Bearer ${account.token}`)
+      .send({ fingerprint: device, pushToken: `ExponentPushToken[${randomUUID()}]` }).expect(200);
+  }
+  await request(server).post('/users/logout').set('X-Device-Fingerprint', fingerprint)
+    .send({ refreshToken: tokens.refreshToken }).expect(204);
+  const first = await prisma.device.findUniqueOrThrow({ where: { userId_fingerprint: { userId: account.userId, fingerprint } } });
+  const other = await prisma.device.findUniqueOrThrow({ where: { userId_fingerprint: { userId: account.userId, fingerprint: otherFingerprint } } });
+  expect(first.pushToken).toBeNull();
+  expect(other.pushToken).not.toBeNull();
 });
