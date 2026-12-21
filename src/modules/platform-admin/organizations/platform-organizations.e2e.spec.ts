@@ -6,7 +6,7 @@ import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { AppModule } from '../../../app.module';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { hashPassword } from '../../auth/password.util';
+import { hashPassword, verifyPassword } from '../../auth/password.util';
 import { PLATFORM_JWT_SERVICE } from '../platform-jwt.token';
 
 interface ConversionRateBody {
@@ -497,5 +497,60 @@ describe('Crédito manual por pagamento externo', () => {
     await prisma.organization.update({ where: { id: org.id }, data: { status: 'SUSPENDED' } });
     await send(body, randomUUID()).expect(409);
     await send().expect(201);
+  });
+});
+
+
+describe('Acessos administrativos da empresa', () => {
+  it('cadastra login direto, preserva MFA, protege escopo e substitui convite pendente', async () => {
+    const { platformAdminId, token } = await createPlatformAdminFixture();
+    const email = `owner-access-${randomUUID()}@test.coins-api.dev`;
+    const orgResponse = await request(server).post('/platform/organizations')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Empresa acesso direto', cnpj: fixtureCnpj(), ownerEmail: email }).expect(201);
+    const org = orgResponse.body as CreateOrganizationResponseBody;
+    createdOrgIds.push(org.id);
+    const other = await createOrgDirect('Outra empresa acesso direto');
+    const path = `/platform/organizations/${org.id}/admin-users`;
+    const body = { name: 'Responsável teste', email: email.toUpperCase(), password: FIXTURE_PASSWORD, role: 'OWNER' };
+
+    await request(server).get(path).expect(401);
+    await request(server).post(path).send(body).expect(401);
+    const before = await request(server).get(path).set('Authorization', `Bearer ${token}`).expect(200);
+    expect(before.body).toMatchObject({ admins: [], pendingInvites: [{ email, role: 'OWNER' }] });
+    await request(server).post(path).set('Authorization', `Bearer ${token}`)
+      .send({ ...body, password: '123' }).expect(400);
+
+    const create = () => request(server).post(path).set('Authorization', `Bearer ${token}`).send(body);
+    const responses = await Promise.all([create(), create()]);
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+    const created = await prisma.adminUser.findUniqueOrThrow({ where: { email } });
+    createdAdminIds.push(created.id);
+    expect(created).toMatchObject({ organizationId: org.id, name: body.name, role: 'OWNER', mfaEnabled: false });
+    expect(await verifyPassword(created.passwordHash, FIXTURE_PASSWORD)).toBe(true);
+    const success = responses.find((response) => response.status === 201);
+    expect(success?.body).not.toHaveProperty('passwordHash');
+    expect(success?.body).not.toHaveProperty('password');
+    expect(success?.body).not.toHaveProperty('mfaSecret');
+
+    const list = await request(server).get(path).set('Authorization', `Bearer ${token}`).expect(200);
+    expect(list.body).toMatchObject({ admins: [{ email, role: 'OWNER' }], pendingInvites: [] });
+    const otherList = await request(server).get(`/platform/organizations/${other.id}/admin-users`)
+      .set('Authorization', `Bearer ${token}`).expect(200);
+    expect(otherList.body).toMatchObject({ admins: [] });
+    await request(server).post(`/platform/organizations/${other.id}/admin-users`)
+      .set('Authorization', `Bearer ${token}`).send(body).expect(409);
+
+    await request(server).post(`/organizations/admins/invites/${rawTokenFromInviteLink(org.invite.inviteLink)}/accept`)
+      .send({ name: 'Owner', password: FIXTURE_PASSWORD }).expect(409);
+    const login = await request(server).post('/auth/login').send({ email, password: FIXTURE_PASSWORD }).expect(200);
+    expect(login.body).toMatchObject({ status: 'MFA_SETUP_REQUIRED' });
+    expect(login.body).not.toHaveProperty('accessToken');
+    const logs = await prisma.platformAdminAuditLog.findMany({
+      where: { platformAdminId, action: 'ORGANIZATION_ADMIN_CREATED' },
+      select: { payload: true },
+    });
+    expect(logs).toHaveLength(1);
+    expect(JSON.stringify(logs)).not.toContain(FIXTURE_PASSWORD);
   });
 });

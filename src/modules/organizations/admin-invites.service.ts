@@ -1,6 +1,6 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AdminRole, AdminUser } from '@prisma/client';
+import { AdminRole, AdminUser, Prisma } from '@prisma/client';
 import { Env } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ROLE_RANK } from '../../common/guards/roles.guard';
@@ -129,7 +129,11 @@ export class AdminInvitesService {
         },
       });
 
-      await tx.adminInvite.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } });
+      const claimed = await tx.adminInvite.updateMany({
+        where: { id: invite.id, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
+        data: { acceptedAt: new Date() },
+      });
+      if (claimed.count !== 1) throw new InviteAlreadyUsedException();
 
       await tx.auditLog.create({
         data: {
@@ -142,6 +146,11 @@ export class AdminInvitesService {
       });
 
       return created;
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new EmailAlreadyInUseException();
+      }
+      throw error;
     });
 
     // OWNER/MANAGER nunca saem daqui com uma sessão válida sem MFA configurado — mesma
