@@ -85,6 +85,7 @@ afterAll(async () => {
   await prisma.auditLog.deleteMany({ where: { actorAdminUserId: { in: createdAdminIds } } });
   await prisma.adminUser.deleteMany({ where: { OR: [{ id: { in: createdAdminIds } }, { organizationId: { in: createdOrgIds } }] } });
   await prisma.organizationValue.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+  await prisma.coinBatch.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
   await prisma.organization.deleteMany({ where: { id: { in: createdOrgIds } } });
   await prisma.platformAdminRefreshToken.deleteMany({
     where: { platformAdminId: { in: createdPlatformAdminIds } },
@@ -467,5 +468,34 @@ describe('Isolamento total — apenas PlatformAdmin acessa /platform/organizatio
       .set('Authorization', `Bearer ${partnerToken}`)
       .send({ name: 'X', cnpj: fixtureCnpj(), ownerEmail: 'x@test.coins-api.dev' })
       .expect(401);
+  });
+});
+
+
+describe('Crédito manual por pagamento externo', () => {
+  it('libera lote pago uma única vez sob concorrência, registra auditoria e protege o saldo', async () => {
+    const { token, platformAdminId } = await createPlatformAdminFixture();
+    const org = await createOrgDirect('Empresa crédito manual');
+    await prisma.conversionRate.create({ data: { organizationId: org.id, coinsPerRealScaled: 125 } });
+    const key = randomUUID();
+    const endpoint = `/platform/organizations/${org.id}/manual-credit`;
+    const body = { totalCoins: 125, validityMonths: 12, expectedPriceInCents: 10000, paymentReference: 'Pix externo ref.123' };
+    await request(server).post(endpoint).set('Idempotency-Key', key).send(body).expect(401);
+    const send = (input = body, requestKey = key) => request(server).post(endpoint)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', requestKey).send(input);
+    await send({ ...body, expectedPriceInCents: 9999 }, randomUUID()).expect(409);
+    await send({ ...body, totalCoins: 0 }, randomUUID()).expect(400);
+    const responses = await Promise.all([send(), send()]);
+    expect(responses.map((response) => response.status)).toEqual([201, 201]);
+    expect((responses[0]?.body as { id: string }).id).toEqual((responses[1]?.body as { id: string }).id);
+    expect(responses[0]?.body).toMatchObject({ organizationId: org.id, remainingCoins: 125, totalCoins: 125, priceInCents: 10000, status: 'PAID' });
+    await send({ ...body, paymentReference: 'Outro pagamento' }).expect(409);
+    expect(await prisma.coinBatch.count({ where: { organizationId: org.id } })).toBe(1);
+    expect(await prisma.platformAdminAuditLog.count({ where: { platformAdminId, action: 'BATCH_MANUAL_PAYMENT' } })).toBe(1);
+    const detail = await request(server).get(`/platform/organizations/${org.id}`).set('Authorization', `Bearer ${token}`).expect(200);
+    expect(detail.body).toMatchObject({ availableBalance: 125, circulatingBalance: 0 });
+    await prisma.organization.update({ where: { id: org.id }, data: { status: 'SUSPENDED' } });
+    await send(body, randomUUID()).expect(409);
+    await send().expect(201);
   });
 });

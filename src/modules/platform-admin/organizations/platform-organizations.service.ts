@@ -1,5 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { CoinBatch, Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
+import { databaseTable } from '../../../common/database/table-reference.util';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { Env } from '../../../config/env.schema';
 import { PlatformAdminAuditService } from '../platform-admin-audit.service';
@@ -9,6 +11,12 @@ import { SAFE_ORGANIZATION_SELECT, SafeOrganization } from '../../organizations/
 import { CreateOrganizationInput } from './dto/create-organization.schema';
 import { UpdatePlatformOrganizationInput } from './dto/update-organization.schema';
 import { UpdateConversionRateInput } from './dto/conversion-rate.schema';
+import { ManualCreditInput } from './dto/manual-credit.schema';
+import { IdempotencyConflictException } from '../../batches/exceptions/idempotency-conflict.exception';
+import { SAFE_COIN_BATCH_SELECT, SafeCoinBatch, toSafeCoinBatch } from '../../batches/safe-coin-batch.util';
+
+const MANUAL_CREDIT_ACTION = 'BATCH_MANUAL_PAYMENT';
+
 
 export interface ConversionRateSummary {
   coinsPerReal: number;
@@ -25,6 +33,7 @@ export interface OrganizationSummary {
   adminUserCount: number;
   memberCount: number;
   circulatingBalance: number;
+  availableBalance: number;
   // null só deveria acontecer numa organização criada fora do caminho normal (nunca em
   // produção — createOrganizationWithOwnerInvite sempre cria a taxa na mesma transação).
   // Fica nullable aqui pra uma organização assim nunca derrubar a listagem inteira.
@@ -156,6 +165,90 @@ export class PlatformOrganizationsService {
     return this.toSummary(organization);
   }
 
+  /** Registra pagamento já recebido fora do sistema e libera o lote no estoque. */
+  async createManualCredit(
+    platformAdminId: string,
+    organizationId: string,
+    input: ManualCreditInput,
+    requestKey: string,
+    ip: string | undefined,
+  ): Promise<SafeCoinBatch> {
+    const idempotencyKey = `platform-manual:${requestKey}`;
+    const existing = await this.prisma.coinBatch.findUnique({ where: { idempotencyKey } });
+    if (existing) return this.replayManualCredit(existing, organizationId, input, idempotencyKey);
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // Serializa com atualizações do status da empresa e impede crédito após suspensão.
+        const organizations = await tx.$queryRaw<Array<{ status: string }>>`
+          SELECT status::text AS status FROM ${databaseTable('Organization')} WHERE id = ${organizationId} FOR UPDATE
+        `;
+        const organization = organizations[0];
+        if (!organization) throw new NotFoundException();
+        const replay = await tx.coinBatch.findUnique({ where: { idempotencyKey } });
+        if (replay) return this.replayManualCredit(replay, organizationId, input, idempotencyKey, tx);
+        if (organization.status !== 'ACTIVE') {
+          throw new ConflictException({ code: 'ORGANIZATION_INACTIVE', message: 'A empresa precisa estar ativa para receber coins.' });
+        }
+
+        const rate = await tx.conversionRate.findFirst({ where: { organizationId }, orderBy: { createdAt: 'desc' } });
+        const priceInCents = rate ? Math.round((input.totalCoins * 10000) / rate.coinsPerRealScaled) : 0;
+        if (priceInCents !== input.expectedPriceInCents || priceInCents <= 0) {
+          throw new ConflictException({ code: 'PRICE_CHANGED', message: 'O valor calculado mudou. Atualize a taxa de conversão e confira o pagamento.' });
+        }
+
+        const expiresAt = new Date();
+        expiresAt.setMonth(expiresAt.getMonth() + input.validityMonths);
+        const batch = await tx.coinBatch.create({
+          data: {
+            organizationId,
+            totalCoins: input.totalCoins,
+            remainingCoins: input.totalCoins,
+            priceInCents,
+            status: 'PAID',
+            expiresAt,
+            idempotencyKey,
+            approvedByPlatformAdminId: platformAdminId,
+          },
+          select: SAFE_COIN_BATCH_SELECT,
+        });
+        await tx.platformAdminAuditLog.create({
+          data: {
+            platformAdminId,
+            action: MANUAL_CREDIT_ACTION,
+            payload: { batchId: batch.id, organizationId, ...input },
+            ip: ip ?? 'unknown',
+          },
+        });
+        return batch;
+      });
+    } catch (error) {
+      // A restrição unique impede lançar duas vezes a mesma solicitação concorrente.
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+      const created = await this.prisma.coinBatch.findUnique({ where: { idempotencyKey } });
+      if (!created) throw error;
+      return this.replayManualCredit(created, organizationId, input, idempotencyKey);
+    }
+  }
+
+  private async replayManualCredit(
+    batch: CoinBatch,
+    organizationId: string,
+    input: ManualCreditInput,
+    idempotencyKey: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<SafeCoinBatch> {
+    const audit = await db.platformAdminAuditLog.findFirst({
+      where: {
+        action: MANUAL_CREDIT_ACTION,
+        payload: { equals: { batchId: batch.id, organizationId, ...input } },
+      },
+      select: { id: true },
+    });
+    if (batch.organizationId !== organizationId || !audit) throw new IdempotencyConflictException(idempotencyKey);
+    return toSafeCoinBatch(batch);
+  }
+
   async getConversionRate(organizationId: string): Promise<ConversionRateSummary> {
     await this.getExistingOrThrow(organizationId);
     const rate = await this.conversionRateService.getCurrentRateForOrganization(organizationId);
@@ -204,12 +297,16 @@ export class PlatformOrganizationsService {
   }
 
   private async toSummary(organization: SafeOrganization): Promise<OrganizationSummary> {
-    const [adminUserCount, memberCount, walletAgg, rate] = await Promise.all([
+    const [adminUserCount, memberCount, walletAgg, stockAgg, rate] = await Promise.all([
       this.prisma.adminUser.count({ where: { organizationId: organization.id } }),
       this.prisma.membership.count({ where: { organizationId: organization.id } }),
       this.prisma.wallet.aggregate({
         _sum: { cachedBalance: true },
         where: { membership: { organizationId: organization.id } },
+      }),
+      this.prisma.coinBatch.aggregate({
+        _sum: { remainingCoins: true },
+        where: { organizationId: organization.id, status: 'PAID', expiresAt: { gt: new Date() } },
       }),
       // OrNull de propósito: isto alimenta a listagem (list()/getById()/update()) — uma
       // organização sem taxa (não deveria existir fora de teste) não pode derrubar a página
@@ -227,6 +324,7 @@ export class PlatformOrganizationsService {
       adminUserCount,
       memberCount,
       circulatingBalance: walletAgg._sum.cachedBalance ?? 0,
+      availableBalance: stockAgg._sum.remainingCoins ?? 0,
       conversionRate: rate
         ? { coinsPerReal: rate.coinsPerRealScaled / 100, coinsPerRealScaled: rate.coinsPerRealScaled, effectiveSince: rate.createdAt }
         : null,
