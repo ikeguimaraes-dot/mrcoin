@@ -5,3 +5,7 @@ uploads
 .env
 .env.*
 *.log
+
+key
+*password-reset*.txt
+prisma/reset-*-password.ts

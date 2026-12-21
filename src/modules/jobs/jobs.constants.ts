@@ -17,3 +17,7 @@ export const MAX_ISSUES_PERSISTED = 500;
 
 export const WALLET_PAGE_SIZE = 100;
 export const LEDGER_ENTRY_PAGE_SIZE = 200;
+
+export const QUEUE_EXPIRE_COINS = 'expire-coins';
+export const SCHEDULER_ID_EXPIRE_COINS = 'expire-coins-daily';
+export const CRON_EXPIRE_COINS = '0 2 * * *';

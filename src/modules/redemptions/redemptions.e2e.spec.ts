@@ -908,3 +908,31 @@ describe('GET /redemptions — lista paginada', () => {
     await request(server).get('/redemptions').query({ organizationId: 'x' }).expect(401);
   });
 });
+
+describe('Proteção de resgates concorrentes', () => {
+  it('limita a uma compra quando a oferta permite apenas um resgate', async () => {
+    const org = await createOrg();
+    const partner = await createPartner();
+    const offer = await createOffer(partner.id, { costInCoins: 100, perUserLimit: 1 });
+    const user = await createUserWithWallet(org.id, 500);
+    const responses = await Promise.all([1, 2].map(() => request(server)
+      .post('/redemptions').set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', idempotencyKey()).send(buyBody(offer.id, org.id))));
+    expect(responses.filter(response => response.status === 201)).toHaveLength(1);
+    expect((responses.find(response => response.status !== 201)?.body as ErrorBody).code).toBe('REDEMPTION_LIMIT_REACHED');
+  });
+
+  it('impede que outra conta obtenha o código de retirada por replay da chave', async () => {
+    const org = await createOrg();
+    const partner = await createPartner();
+    const offer = await createOffer(partner.id);
+    const owner = await createUserWithWallet(org.id, 500);
+    const another = await createUserWithWallet(org.id, 500);
+    const key = idempotencyKey();
+    await request(server).post('/redemptions').set('Authorization', `Bearer ${owner.token}`)
+      .set('Idempotency-Key', key).send(buyBody(offer.id, org.id)).expect(201);
+    const other = await request(server).post('/redemptions').set('Authorization', `Bearer ${another.token}`)
+      .set('Idempotency-Key', key).send(buyBody(offer.id, org.id)).expect(409);
+    expect(other.body).not.toHaveProperty('pickupCode');
+  });
+});

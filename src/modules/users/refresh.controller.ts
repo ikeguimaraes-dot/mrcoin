@@ -1,5 +1,5 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, Req } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Headers, HttpCode, HttpStatus, Post, Req } from '@nestjs/common';
+import { ApiHeader, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { RefreshTokenDto, refreshTokenSchema } from './dto/refresh-token.schema';
@@ -25,9 +25,10 @@ export class RefreshController {
   }
 
   @Post('logout')
+  @ApiHeader({ name: 'X-Device-Fingerprint', required: false })
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Revoga o refresh token informado' })
-  async logout(@Body(new ZodValidationPipe(logoutSchema)) body: UserLogoutDto): Promise<void> {
-    await this.userTokenService.revokeRefreshToken(body.refreshToken);
+  async logout(@Body(new ZodValidationPipe(logoutSchema)) body: UserLogoutDto, @Headers('x-device-fingerprint') fingerprint?: string): Promise<void> {
+    await this.userTokenService.revokeRefreshToken(body.refreshToken, fingerprint);
   }
 }

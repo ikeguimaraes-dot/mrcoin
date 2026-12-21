@@ -105,7 +105,8 @@ async function addLessonAndQuestion(token: string, courseId: string): Promise<vo
 beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   app = moduleRef.createNestApplication();
-  await app.init();
+  // Mantém a mesma porta de loopback durante toda a suíte.
+  await app.listen(0, '127.0.0.1');
   server = app.getHttpServer() as Server;
   platformJwtService = app.get<JwtService>(PLATFORM_JWT_SERVICE);
 }, 30000);

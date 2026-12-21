@@ -1,4 +1,5 @@
-import { Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { NOTIFICATION_PORT, NotificationPort, notifyBestEffort } from '../../common/notifications/notification.port';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { InsufficientCoinStockException } from '../distributions/exceptions/insufficient-coin-stock.exception';
@@ -34,6 +35,7 @@ export class CourseCreditService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerService: LedgerService,
+    @Inject(NOTIFICATION_PORT) private readonly notifications: NotificationPort,
   ) {}
 
   async tryCredit(courseCompletionId: string): Promise<boolean> {
@@ -56,7 +58,7 @@ export class CourseCreditService {
     const walletId = completion.membership.wallet.id;
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const credited = await this.prisma.$transaction(async (tx) => {
         await assertMembershipCanEarn(tx, completion.membershipId);
         const claimed = await tx.courseCompletion.updateMany({
           where: { id: completion.id, creditStatus: 'PENDING' },
@@ -91,6 +93,13 @@ export class CourseCreditService {
 
         return true;
       });
+      if (credited) await notifyBestEffort(this.notifications, {
+        userId: completion.membership.userId,
+        title: 'Coins de curso recebidos!',
+        body: 'Confira sua carteira.',
+        idempotencyKey: `course-credit-${completion.id}`,
+      });
+      return credited;
     } catch (error) {
       if (
         error instanceof UnprocessableEntityException &&

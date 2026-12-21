@@ -116,7 +116,8 @@ async function getRanking(
 beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   app = moduleRef.createNestApplication();
-  await app.init();
+  // Mantém a mesma porta de loopback durante toda a suíte.
+  await app.listen(0, '127.0.0.1');
   server = app.getHttpServer() as Server;
 }, 30000);
 

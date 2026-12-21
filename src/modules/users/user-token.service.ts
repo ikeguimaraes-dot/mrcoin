@@ -115,11 +115,19 @@ export class UserTokenService {
     };
   }
 
-  async revokeRefreshToken(rawToken: string): Promise<void> {
+  async revokeRefreshToken(rawToken: string, fingerprint?: string): Promise<void> {
     const tokenHash = this.hashToken(rawToken);
-    await this.prisma.userRefreshToken.updateMany({
-      where: { tokenHash, revokedAt: null },
-      data: { revokedAt: new Date() },
+    await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.userRefreshToken.findUnique({ where: { tokenHash } });
+      if (!existing) return;
+      await tx.userRefreshToken.updateMany({
+        where: { family: existing.family, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.device.updateMany({
+        where: { userId: existing.userId, ...(fingerprint ? { fingerprint } : {}) },
+        data: { pushToken: null },
+      });
     });
   }
 

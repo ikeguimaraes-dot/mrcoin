@@ -88,7 +88,8 @@ beforeAll(async () => {
     })
     .compile();
   app = module.createNestApplication();
-  await app.init();
+  // Mantém a mesma porta de loopback durante toda a suíte.
+  await app.listen(0, '127.0.0.1');
   server = app.getHttpServer() as Server;
   ledger = app.get(LedgerService);
   passwordHash = await hashPassword(password);

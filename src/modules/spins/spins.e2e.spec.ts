@@ -139,7 +139,8 @@ async function createReservedSpin(params: {
 beforeAll(async () => {
   moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   app = moduleRef.createNestApplication();
-  await app.init();
+  // Mantém a mesma porta de loopback durante toda a suíte.
+  await app.listen(0, '127.0.0.1');
   server = app.getHttpServer() as Server;
 }, 30000);
 
@@ -402,6 +403,9 @@ describe('GET /ranking conta prêmio de roleta', () => {
       .expect(201);
     const { coinsAwarded } = redeemRes.body as RedeemSpinResponseBody;
 
+    await request(server).put('/ranking/consent')
+      .query({ organizationId: org.id }).set('Authorization', `Bearer ${token}`)
+      .send({ rankingConsent: true }).expect(200);
     const rankingRes = await request(server)
       .get('/ranking')
       .query({ organizationId: org.id })

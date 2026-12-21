@@ -11,7 +11,7 @@ import { CreditCourseCompletionsProcessor } from './credit-course-completions.pr
 
 const prisma = new PrismaService();
 const ledgerService = new LedgerService(prisma);
-const courseCreditService = new CourseCreditService(prisma, ledgerService);
+const courseCreditService = new CourseCreditService(prisma, ledgerService, { send: () => Promise.resolve() });
 const service = new CreditCourseCompletionsService(
   prisma,
   new JobRunRecorderService(prisma),

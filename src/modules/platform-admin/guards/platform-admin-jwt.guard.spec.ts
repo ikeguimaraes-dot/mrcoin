@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PlatformAdminJwtGuard } from './platform-admin-jwt.guard';
 import { AdminJwtGuard } from '../../../common/guards/admin-jwt.guard';
 import { PartnerJwtGuard } from '../../../common/guards/partner-jwt.guard';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { UserJwtGuard } from '../../../common/guards/user-jwt.guard';
 
 // Dois secrets DIFERENTES — reproduz o isolamento real de PLATFORM_ADMIN_JWT_SECRET vs
@@ -97,7 +98,7 @@ describe('AdminJwtGuard / PartnerJwtGuard / UserJwtGuard rejeitam token de Platf
   });
 
   it('UserJwtGuard rejeita um token de PlatformAdmin válido', async () => {
-    const guard = new UserJwtGuard(sharedJwtService);
+    const guard = new UserJwtGuard(sharedJwtService, {} as PrismaService);
     const token = await platformJwtService.signAsync({ sub: 'platform-admin-1', type: 'platform_admin' });
     const { context } = buildContext(token);
 

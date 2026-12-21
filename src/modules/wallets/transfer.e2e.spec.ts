@@ -488,3 +488,16 @@ describe('POST /wallet/transfer — concorrência', () => {
     expect(senderWallet.cachedBalance).toBe(40);
   });
 });
+
+describe('Limite financeiro sob concorrência', () => {
+  it('não permite que duas transferências simultâneas superem 1000 coins', async () => {
+    const org = await createOrg();
+    const sender = await createMember(org.id, { cachedBalance: 2000 });
+    const recipient = await createMember(org.id);
+    const results = await Promise.all([1, 2].map(() => request(server)
+      .post('/wallet/transfer').set('Authorization', `Bearer ${sender.token}`)
+      .set('Idempotency-Key', idempotencyKey())
+      .send(transferBody(recipient.membershipId, 600, org.id))));
+    expect(results.map(result => result.status).sort()).toEqual([201, 422]);
+  });
+});

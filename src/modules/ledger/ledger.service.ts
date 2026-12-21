@@ -59,7 +59,7 @@ export class LedgerService {
    * REVERSAL de propósito — reversões só se criam via `reverse()`, que sabe calcular
    * a direção correta a partir do entry original.
    */
-  async post(rawInput: PostLedgerEntryInput, tx?: TransactionClient): Promise<LedgerEntry> {
+  async post(rawInput: PostLedgerEntryInput, tx?: TransactionClient, validate?: (tx: TransactionClient) => Promise<void>): Promise<LedgerEntry> {
     const input = postLedgerEntrySchema.parse(rawInput);
     const delta = input.type === 'CREDIT' ? input.amount : -input.amount;
 
@@ -78,6 +78,7 @@ export class LedgerService {
         reversalOfId: null,
       },
       tx,
+      validate,
     );
   }
 
@@ -132,12 +133,19 @@ export class LedgerService {
       this.prisma.ledgerEntry.findUnique({ where: { idempotencyKey: input.creditIdempotencyKey } }),
     ]);
     if (existingDebit && existingCredit) {
+      if (existingDebit.walletId !== input.fromWalletId || existingCredit.walletId !== input.toWalletId ||
+          existingDebit.amount !== input.amount || existingCredit.amount !== input.amount ||
+          existingDebit.referenceId !== input.referenceId || existingCredit.referenceId !== input.referenceId) {
+        throw new IdempotencyConflictException(input.debitIdempotencyKey, {});
+      }
       return { debitEntry: existingDebit, creditEntry: existingCredit };
     }
 
     try {
       return await this.prisma.$transaction(async (tx) => {
         if (validateRecipient) await validateRecipient(tx);
+        // Ordenação fixa evita deadlocks entre transferências em sentidos opostos.
+        await tx.$queryRaw`SELECT id FROM "Wallet" WHERE id IN (${input.fromWalletId}, ${input.toWalletId}) ORDER BY id FOR UPDATE`;
         return this.executeTransferEntries(tx, input);
       });
     } catch (error) {
@@ -157,6 +165,11 @@ export class LedgerService {
             where: { idempotencyKey: input.creditIdempotencyKey },
           }),
         ]);
+        if (debitEntry.walletId !== input.fromWalletId || creditEntry.walletId !== input.toWalletId ||
+            debitEntry.amount !== input.amount || creditEntry.amount !== input.amount ||
+            debitEntry.referenceId !== input.referenceId || creditEntry.referenceId !== input.referenceId) {
+          throw new IdempotencyConflictException(input.debitIdempotencyKey, {});
+        }
         return { debitEntry, creditEntry };
       }
 
@@ -224,7 +237,7 @@ export class LedgerService {
     return { items: page, nextCursor: hasMore && last ? last.id : null };
   }
 
-  private async execute(input: EntryCoreInput, tx?: TransactionClient): Promise<LedgerEntry> {
+  private async execute(input: EntryCoreInput, tx?: TransactionClient, validate?: (tx: TransactionClient) => Promise<void>): Promise<LedgerEntry> {
     const existing = await (tx ?? this.prisma).ledgerEntry.findUnique({
       where: { idempotencyKey: input.idempotencyKey },
     });
@@ -235,21 +248,33 @@ export class LedgerService {
     }
 
     if (tx) {
+      if (validate) await validate(tx);
       return this.executeEntry(tx, input);
     }
 
-    return this.executeWithRetry(input, 1);
+    return this.executeWithRetry(input, 1, validate);
   }
 
-  private async executeWithRetry(input: EntryCoreInput, attempt: number): Promise<LedgerEntry> {
+  private async executeWithRetry(input: EntryCoreInput, attempt: number, validate?: (tx: TransactionClient) => Promise<void>): Promise<LedgerEntry> {
     try {
-      return await this.prisma.$transaction((txClient) => this.executeEntry(txClient, input));
+      return await this.prisma.$transaction(async (txClient) => {
+        if (validate) {
+          await txClient.$queryRaw`SELECT id FROM "Wallet" WHERE id = ${input.walletId} FOR UPDATE`;
+          const existing = await txClient.ledgerEntry.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
+          if (existing) {
+            this.assertIdempotentReplayMatches(existing, input);
+            return existing;
+          }
+          await validate(txClient);
+        }
+        return this.executeEntry(txClient, input);
+      });
     } catch (error) {
       if (error instanceof LedgerVersionConflictError) {
         if (attempt >= MAX_RETRIES) {
           throw new LedgerConcurrencyException(input.walletId, attempt);
         }
-        return this.executeWithRetry(input, attempt + 1);
+        return this.executeWithRetry(input, attempt + 1, validate);
       }
 
       if (this.isIdempotencyKeyUniqueViolation(error)) {

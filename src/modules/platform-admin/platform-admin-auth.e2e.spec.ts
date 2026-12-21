@@ -98,6 +98,9 @@ async function completePlatformAdminLogin(email: string, password: string): Prom
     .set('Authorization', `Bearer ${loginBody.mfaChallengeToken}`)
     .expect(200);
   const secret = (setupResponse.body as { secret: string }).secret;
+  // Evita gerar o código no fim do intervalo e enviá-lo já vencido.
+  const remaining = 30_000 - (Date.now() % 30_000);
+  if (remaining < 2_000) await new Promise(resolve => setTimeout(resolve, remaining + 50));
   const code = await generate({ secret });
 
   const enableResponse = await request(server)

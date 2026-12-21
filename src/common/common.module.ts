@@ -1,3 +1,4 @@
+import { BullModule } from '@nestjs/bullmq';
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Env } from '../config/env.schema';
@@ -13,12 +14,14 @@ import { ConsoleEmailAdapter } from './email/console-email.adapter';
 import { ResendEmailAdapter } from './email/resend-email.adapter';
 import { NOTIFICATION_PORT } from './notifications/notification.port';
 import { ConsoleNotificationAdapter } from './notifications/console-notification.adapter';
+import { ExpoNotificationProcessor, PUSH_QUEUE, QueuedNotificationAdapter } from './notifications/expo-notification.service';
 import { STORAGE_PORT } from './storage/storage.port';
 import { LocalDiskStorageAdapter } from './storage/local-disk-storage.adapter';
 
 /** Guards reutilizáveis por qualquer módulo — @Global() pra não precisar reimportar. */
 @Global()
 @Module({
+  imports: [BullModule.registerQueue({ name: PUSH_QUEUE })],
   providers: [
     AdminJwtGuard,
     UserJwtGuard,
@@ -38,7 +41,8 @@ import { LocalDiskStorageAdapter } from './storage/local-disk-storage.adapter';
             )
           : new ConsoleEmailAdapter(),
     },
-    { provide: NOTIFICATION_PORT, useClass: ConsoleNotificationAdapter },
+    { provide: NOTIFICATION_PORT, useClass: process.env.NODE_ENV === 'production' ? QueuedNotificationAdapter : ConsoleNotificationAdapter },
+    ...(process.env.NODE_ENV === 'production' ? [ExpoNotificationProcessor] : []),
     { provide: STORAGE_PORT, useClass: LocalDiskStorageAdapter },
   ],
   exports: [

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Transfer } from '@prisma/client';
+import { NOTIFICATION_PORT, NotificationPort, notifyBestEffort } from '../../common/notifications/notification.port';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { InsufficientBalanceException } from '../ledger/exceptions/insufficient-balance.exception';
@@ -45,6 +46,7 @@ export class TransferService {
     private readonly ledgerService: LedgerService,
     private readonly walletsService: WalletsService,
     private readonly transactionPinService: TransactionPinService,
+    @Inject(NOTIFICATION_PORT) private readonly notifications: NotificationPort,
   ) {}
 
   /** Busca parcial por nome, só membros ACTIVE da mesma org, nunca o próprio remetente. */
@@ -82,9 +84,12 @@ export class TransferService {
     input: CreateTransferInput,
     idempotencyKey: string,
   ): Promise<TransferResult> {
+    const { membershipId: senderMembershipId, walletId: senderWalletId } =
+      await this.walletsService.resolveWalletId(userId, input.organizationId);
     const existing = await this.prisma.transfer.findUnique({ where: { idempotencyKey } });
     if (existing) {
       if (
+        existing.fromMembershipId !== senderMembershipId ||
         existing.toMembershipId !== input.recipientMembershipId ||
         existing.amount !== input.amount
       ) {
@@ -92,9 +97,6 @@ export class TransferService {
       }
       return this.toResult(existing);
     }
-
-    const { membershipId: senderMembershipId, walletId: senderWalletId } =
-      await this.walletsService.resolveWalletId(userId, input.organizationId);
 
     if (input.recipientMembershipId === senderMembershipId) {
       throw new SelfTransferException();
@@ -113,8 +115,14 @@ export class TransferService {
       throw new RecipientNotFoundException();
     }
 
+    const priorDebit = await this.prisma.ledgerEntry.findUnique({
+      where: { idempotencyKey: `transfer-debit:${idempotencyKey}` },
+    });
+    if (priorDebit && (priorDebit.walletId !== senderWalletId || priorDebit.amount !== input.amount)) {
+      throw new IdempotencyConflictException(idempotencyKey, {});
+    }
     const { cachedBalance } = await this.ledgerService.getBalance(senderWalletId);
-    if (cachedBalance < input.amount) {
+    if (!priorDebit && cachedBalance < input.amount) {
       throw new InsufficientBalanceException(senderWalletId, input.amount, cachedBalance);
     }
 
@@ -124,7 +132,7 @@ export class TransferService {
       where: { fromMembershipId: senderMembershipId, createdAt: { gte: windowStart } },
     });
     const alreadySent = sentTodayAgg._sum.amount ?? 0;
-    if (alreadySent + input.amount > TRANSFER_DAILY_LIMIT_COINS) {
+    if (!priorDebit && alreadySent + input.amount > TRANSFER_DAILY_LIMIT_COINS) {
       throw new TransferDailyLimitExceededException(
         TRANSFER_DAILY_LIMIT_COINS,
         alreadySent,
@@ -157,7 +165,32 @@ export class TransferService {
         creditIdempotencyKey: `transfer-credit:${idempotencyKey}`,
       },
       1,
-      (tx) => assertMembershipCanEarn(tx, recipientMembership.id),
+      async (tx) => {
+        // O limite é por usuário, inclusive se ele tiver mais de uma carteira.
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+        await assertMembershipCanEarn(tx, recipientMembership.id);
+        const replay = await tx.ledgerEntry.findUnique({
+          where: { idempotencyKey: `transfer-debit:${idempotencyKey}` },
+        });
+        if (replay) return;
+        const since = new Date(Date.now() - TRANSFER_DAILY_LIMIT_WINDOW_HOURS * 60 * 60 * 1000);
+        const used = await tx.transfer.aggregate({
+          _sum: { amount: true },
+          where: { fromMembership: { userId }, createdAt: { gte: since } },
+        });
+        const pending = await tx.$queryRaw<{ amount: bigint | null }[]>`
+          SELECT SUM(l.amount) AS amount FROM "LedgerEntry" l
+          JOIN "Wallet" w ON w.id = l."walletId"
+          JOIN "Membership" m ON m.id = w."membershipId"
+          WHERE m."userId" = ${userId} AND l."referenceType" = 'TRANSFER'
+            AND l.type = 'DEBIT' AND l."createdAt" >= ${since}
+            AND NOT EXISTS (SELECT 1 FROM "Transfer" t WHERE t.id = l."referenceId")
+        `;
+        const sent = (used._sum.amount ?? 0) + Number(pending[0]?.amount ?? 0);
+        if (sent + input.amount > TRANSFER_DAILY_LIMIT_COINS) {
+          throw new TransferDailyLimitExceededException(TRANSFER_DAILY_LIMIT_COINS, sent, input.amount);
+        }
+      },
     );
 
     // upsert: se o processo já tivesse criado essa linha numa tentativa anterior (crash entre
@@ -175,6 +208,13 @@ export class TransferService {
         creditLedgerEntryId: creditEntry.id,
       },
       update: {},
+    });
+
+    await notifyBestEffort(this.notifications, {
+      userId: recipientMembership.userId,
+      title: 'Você recebeu coins!',
+      body: 'Confira sua carteira.',
+      idempotencyKey: `transfer-received-${transfer.id}`,
     });
 
     return {

@@ -47,6 +47,8 @@ export const envSchema = z
     LOCAL_STORAGE_DIR: z.string().min(1).default('./uploads'),
     // Só obrigatórias em produção (ver superRefine) — dev/test usam ConsoleEmailAdapter,
     // que não manda e-mail de verdade e não precisa de credencial nenhuma.
+    COIN_EXPIRATION_ENABLED: z.enum(['true', 'false']).default('false'),
+    EXPO_ACCESS_TOKEN: z.string().optional(),
     RESEND_API_KEY: z.string().min(1).optional(),
     RESEND_FROM_EMAIL: z.string().email().optional(),
   })

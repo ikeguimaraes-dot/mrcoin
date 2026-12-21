@@ -1,5 +1,8 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
+import { LedgerModule } from '../ledger/ledger.module';
+import { ExpireCoinsService } from './expire-coins.service';
+import { ExpireCoinsProcessor } from './expire-coins.processor';
 import { CoursesModule } from '../courses/courses.module';
 import { JobRunRecorderService } from './job-run-recorder.service';
 import { ReconciliationService } from './reconciliation.service';
@@ -11,6 +14,7 @@ import { CreditCourseCompletionsProcessor } from './credit-course-completions.pr
 import { JobsScheduler } from './jobs.scheduler';
 import {
   QUEUE_CREDIT_COURSE_COMPLETIONS,
+  QUEUE_EXPIRE_COINS,
   QUEUE_RECONCILE_BALANCES,
   QUEUE_VERIFY_HASH_CHAIN,
 } from './jobs.constants';
@@ -27,15 +31,18 @@ const runtimeProviders =
         VerifyHashChainProcessor,
         CreditCourseCompletionsProcessor,
         JobsScheduler,
+        ExpireCoinsProcessor,
       ];
 
 @Module({
   imports: [
     CoursesModule,
+    LedgerModule,
     BullModule.registerQueue(
       { name: QUEUE_RECONCILE_BALANCES },
       { name: QUEUE_VERIFY_HASH_CHAIN },
       { name: QUEUE_CREDIT_COURSE_COMPLETIONS },
+      { name: QUEUE_EXPIRE_COINS },
     ),
   ],
   providers: [
@@ -43,6 +50,7 @@ const runtimeProviders =
     ReconciliationService,
     HashChainVerificationService,
     CreditCourseCompletionsService,
+    ExpireCoinsService,
     ...runtimeProviders,
   ],
 })

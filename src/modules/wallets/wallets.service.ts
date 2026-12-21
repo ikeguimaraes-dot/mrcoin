@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { expiringLots, readOrganizationLots } from '../ledger/wallet-lots';
 import { LedgerService } from '../ledger/ledger.service';
 import { SAFE_LEDGER_ENTRY_SELECT, SafeLedgerEntry } from '../ledger/safe-ledger-entry.util';
 import { MembershipNotFoundException } from './exceptions/membership-not-found.exception';
@@ -71,12 +72,8 @@ export interface WalletSummary {
 }
 
 /**
- * "Coins a expirar" é um FIFO calculado só com os LedgerEntry da própria wallet — soma o
- * delta de cada entry (`balanceAfter_i - balanceAfter_{i-1}`, nunca pelo `type`, porque
- * REVERSAL não tem sinal fixo — mesma técnica do ReconciliationService da Sessão 4) agrupado
- * por `batchId`, mantendo só os lotes com saldo líquido positivo. Não depende do job
- * `expire-coins` (ainda não implementado) nem de `CoinBatch.remainingCoins` (que é agregado
- * por organização, não por wallet).
+ * Os vencimentos seguem a origem dos créditos, inclusive nas transferências,
+ * e consomem os lotes FIFO por data de expiração.
  *
  * totalEarned/totalSpent (pra home do app) são vitalícios e líquidos de estorno — mesma
  * lógica de "issued"/"redeemed" de dashboard.service.ts, por wallet em vez de organização e
@@ -91,6 +88,7 @@ export interface WalletSummary {
  */
 @Injectable()
 export class WalletsService {
+  private readonly logger = new Logger(WalletsService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerService: LedgerService,
@@ -100,7 +98,7 @@ export class WalletsService {
     const { walletId } = await this.resolveWalletId(userId, organizationId);
     const [balance, expiring, lifetimeTotals] = await Promise.all([
       this.ledgerService.getBalance(walletId),
-      this.getExpiringBatches(walletId),
+      this.getExpiringBatches(walletId, organizationId),
       this.getLifetimeTotals(walletId),
     ]);
 
@@ -147,42 +145,16 @@ export class WalletsService {
     return { membershipId: membership.id, walletId: membership.wallet.id };
   }
 
-  private async getExpiringBatches(walletId: string): Promise<ExpiringBatch[]> {
-    const entries = await this.prisma.ledgerEntry.findMany({
-      where: { walletId },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { balanceAfter: true, batchId: true },
-    });
-
-    const deltaByBatch = new Map<string, number>();
-    let previousBalance = 0;
-
-    for (const entry of entries) {
-      const delta = entry.balanceAfter - previousBalance;
-      previousBalance = entry.balanceAfter;
-
-      if (entry.batchId) {
-        deltaByBatch.set(entry.batchId, (deltaByBatch.get(entry.batchId) ?? 0) + delta);
-      }
-    }
-
-    const positiveBatchIds = Array.from(deltaByBatch.entries())
-      .filter(([, amount]) => amount > 0)
-      .map(([batchId]) => batchId);
-
-    if (positiveBatchIds.length === 0) {
+  private async getExpiringBatches(walletId: string, organizationId: string): Promise<ExpiringBatch[]> {
+    try {
+      const history = await readOrganizationLots(this.prisma, organizationId);
+      return expiringLots(history.wallets.get(walletId), history.batches);
+    } catch {
+      // Dados históricos incompletos exigem reconciliação; preserve a leitura
+      // do saldo e não apresente um vencimento estimado ao usuário.
+      this.logger.warn(`Vencimentos indisponíveis para organização ${organizationId}`);
       return [];
     }
-
-    const batches = await this.prisma.coinBatch.findMany({ where: { id: { in: positiveBatchIds } } });
-
-    return batches
-      .map((batch) => ({
-        batchId: batch.id,
-        amount: deltaByBatch.get(batch.id) as number,
-        expiresAt: batch.expiresAt,
-      }))
-      .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime());
   }
 
   private async getLifetimeTotals(walletId: string): Promise<{ totalEarned: number; totalSpent: number }> {

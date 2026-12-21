@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { NOTIFICATION_PORT, NotificationPort, notifyBestEffort } from '../../common/notifications/notification.port';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { InsufficientBalanceException } from '../ledger/exceptions/insufficient-balance.exception';
@@ -49,19 +50,27 @@ export class RedemptionsService {
     private readonly ledgerService: LedgerService,
     private readonly walletsService: WalletsService,
     private readonly transactionPinService: TransactionPinService,
+    @Inject(NOTIFICATION_PORT) private readonly notifications: NotificationPort,
   ) {}
 
   async create(userId: string, input: CreateRedemptionInput, idempotencyKey: string): Promise<SafeRedemption> {
+    const { membershipId, walletId } = await this.walletsService.resolveWalletId(userId, input.organizationId);
     const existing = await this.prisma.redemption.findUnique({
       where: { idempotencyKey },
-      select: SAFE_REDEMPTION_SELECT,
+      select: { ...SAFE_REDEMPTION_SELECT, membershipId: true },
     });
     if (existing) {
-      this.assertIdempotentReplayMatches(existing, input, idempotencyKey);
-      return existing;
+      this.assertIdempotentReplayMatches(existing, input, idempotencyKey, membershipId);
+      const { membershipId: _membershipId, ...safe } = existing;
+      return safe;
     }
 
-    const { membershipId, walletId } = await this.walletsService.resolveWalletId(userId, input.organizationId);
+    const priorDebit = await this.prisma.ledgerEntry.findUnique({
+      where: { idempotencyKey: `redemption-create:${idempotencyKey}` },
+    });
+    if (priorDebit && priorDebit.walletId !== walletId) {
+      throw new IdempotencyConflictException(idempotencyKey, {});
+    }
 
     const offer = await this.prisma.offer.findFirst({
       where: { id: input.offerId, ...offerAvailabilityWhere() },
@@ -71,7 +80,7 @@ export class RedemptionsService {
       throw new OfferNotFoundException();
     }
 
-    if (offer.perUserLimit !== null) {
+    if (!priorDebit && offer.perUserLimit !== null) {
       const count = await this.prisma.redemption.count({
         where: { membershipId, offerId: offer.id, status: { in: ['CONFIRMED', 'DELIVERED'] } },
       });
@@ -84,7 +93,7 @@ export class RedemptionsService {
     // tentativa de PIN de um pedido que já ia falhar por saldo. A garantia atômica de
     // verdade continua dentro da transação do LedgerService.post() (regra 4 do CLAUDE.md).
     const { cachedBalance } = await this.ledgerService.getBalance(walletId);
-    if (cachedBalance < offer.costInCoins) {
+    if (!priorDebit && cachedBalance < offer.costInCoins) {
       throw new InsufficientBalanceException(walletId, offer.costInCoins, cachedBalance);
     }
 
@@ -111,6 +120,22 @@ export class RedemptionsService {
       referenceId: redemptionId,
       description: `Resgate — ${offer.title ?? partner.name}`,
       idempotencyKey: `redemption-create:${idempotencyKey}`,
+    }, undefined, async (tx) => {
+      if (offer.perUserLimit === null) return;
+      const count = await tx.redemption.count({
+        where: { membershipId, offerId: input.offerId, status: { in: ['CONFIRMED', 'DELIVERED'] } },
+      });
+      // O débito e a criação do resgate têm recuperação independente. Enquanto
+      // uma compra ainda não tiver linha, reserve conservadoramente uma vaga.
+      const pending = await tx.$queryRaw<{ count: bigint }[]>`
+        SELECT COUNT(*) AS count FROM "LedgerEntry" l
+        WHERE l."walletId" = ${walletId} AND l."referenceType" = 'REDEMPTION'
+          AND l.type = 'DEBIT'
+          AND NOT EXISTS (SELECT 1 FROM "Redemption" r WHERE r.id = l."referenceId")
+      `;
+      if (count + Number(pending[0]?.count ?? 0) >= offer.perUserLimit) {
+        throw new RedemptionLimitReachedException();
+      }
     });
 
     const now = new Date();
@@ -140,10 +165,11 @@ export class RedemptionsService {
         if (this.isUniqueViolationOn(error, 'idempotencyKey') || this.isUniqueViolationOn(error, 'id')) {
           const raced = await this.prisma.redemption.findUniqueOrThrow({
             where: { idempotencyKey },
-            select: SAFE_REDEMPTION_SELECT,
+            select: { ...SAFE_REDEMPTION_SELECT, membershipId: true },
           });
-          this.assertIdempotentReplayMatches(raced, input, idempotencyKey);
-          return raced;
+          this.assertIdempotentReplayMatches(raced, input, idempotencyKey, membershipId);
+          const { membershipId: _membershipId, ...safe } = raced;
+          return safe;
         }
         if (this.isUniqueViolationOn(error, 'pickupCode') || this.isUniqueViolationOn(error, 'qrPayload')) {
           continue;
@@ -260,7 +286,7 @@ export class RedemptionsService {
   ): Promise<{ redemption: SafeRedemption; alreadyDelivered: boolean }> {
     const current = await this.prisma.redemption.findUniqueOrThrow({
       where: { id: redemptionId },
-      select: { status: true },
+      select: { status: true, membership: { select: { userId: true } } },
     });
 
     if (current.status === 'DELIVERED') {
@@ -271,14 +297,20 @@ export class RedemptionsService {
     }
 
     const now = new Date();
-    await this.prisma.redemption.updateMany({
+    const updated = await this.prisma.redemption.updateMany({
       where: { id: redemptionId, status: 'CONFIRMED' },
       data: { status: 'DELIVERED', deliveredAt: now, deliveredByType, deliveredById },
     });
 
+    if (updated.count) await notifyBestEffort(this.notifications, {
+      userId: current.membership.userId,
+      title: 'Retirada confirmada!',
+      body: 'Confira seu histórico de resgates.',
+      idempotencyKey: `redemption-delivered-${redemptionId}`,
+    });
     return {
       redemption: await this.prisma.redemption.findUniqueOrThrow({ where: { id: redemptionId }, select: SAFE_REDEMPTION_SELECT }),
-      alreadyDelivered: false,
+      alreadyDelivered: updated.count === 0,
     };
   }
 
@@ -316,11 +348,12 @@ export class RedemptionsService {
   }
 
   private assertIdempotentReplayMatches(
-    existing: SafeRedemption,
+    existing: SafeRedemption & { membershipId: string },
     input: CreateRedemptionInput,
     idempotencyKey: string,
+    membershipId: string,
   ): void {
-    if (existing.offerId !== input.offerId) {
+    if (existing.membershipId !== membershipId || existing.offerId !== input.offerId) {
       throw new IdempotencyConflictException(idempotencyKey, { redemptionId: existing.id });
     }
   }

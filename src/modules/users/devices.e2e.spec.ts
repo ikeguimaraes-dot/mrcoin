@@ -100,3 +100,19 @@ describe('POST /devices', () => {
     await request(server).post('/devices').send({ fingerprint: `fp-${randomUUID()}` }).expect(401);
   });
 });
+
+it('remove o push da conta anterior quando a instalação muda de usuário', async () => {
+  const first = await createUser();
+  const second = await createUser();
+  const fingerprint = `fp-${randomUUID()}`;
+  const pushToken = `ExponentPushToken[${randomUUID()}]`;
+  for (const account of [first, second]) {
+    await request(server).post('/devices').set('Authorization', `Bearer ${account.token}`)
+      .send({ fingerprint, pushToken }).expect(200);
+  }
+  expect(await prisma.device.count({ where: { userId: first.userId, pushToken } })).toBe(0);
+  expect(await prisma.device.count({ where: { userId: second.userId, pushToken } })).toBe(1);
+  await request(server).post('/devices').set('Authorization', `Bearer ${second.token}`)
+    .send({ fingerprint }).expect(200);
+  expect(await prisma.device.count({ where: { userId: second.userId, pushToken } })).toBe(0);
+});

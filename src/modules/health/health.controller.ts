@@ -1,5 +1,6 @@
-import { Controller, Get, HttpCode, HttpStatus } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Controller, Get, HttpCode, HttpStatus, Res } from '@nestjs/common';
+import { ApiOkResponse, ApiOperation, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
+import { Response } from 'express';
 import { HealthService, HealthStatus } from './health.service';
 import { HealthResponseDto } from './dto/health-response.schema';
 
@@ -11,8 +12,11 @@ export class HealthController {
   @Get()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Status da API e da conexão com o banco' })
-  @ApiOkResponse({ type: HealthResponseDto, description: 'API e banco operacionais ou com falha reportada' })
-  async check(): Promise<HealthStatus> {
-    return this.healthService.check();
+  @ApiOkResponse({ type: HealthResponseDto, description: 'API e banco operacionais' })
+  @ApiServiceUnavailableResponse({ type: HealthResponseDto, description: 'Banco indisponível' })
+  async check(@Res({ passthrough: true }) response: Response): Promise<HealthStatus> {
+    const health = await this.healthService.check();
+    if (health.status !== 'ok') response.status(HttpStatus.SERVICE_UNAVAILABLE);
+    return health;
   }
 }
