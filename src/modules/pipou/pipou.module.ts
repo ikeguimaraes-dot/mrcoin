@@ -7,5 +7,6 @@ import { PipouService } from './pipou.service';
   imports: [DistributionsModule],
   controllers: [PipouController],
   providers: [PipouService],
+  exports: [PipouService],
 })
 export class PipouModule {}

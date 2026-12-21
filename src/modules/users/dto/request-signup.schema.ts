@@ -15,3 +15,9 @@ export const requestSignupSchema = z.object({
 
 export type RequestSignupInput = z.infer<typeof requestSignupSchema>;
 export class RequestSignupDto extends createZodDto(requestSignupSchema) {}
+
+export const firstAccessSchema = z.object({
+  cpf: z.string().regex(/^\d{11}$/, 'CPF deve conter 11 dígitos numéricos.'),
+  password: z.literal('123456'),
+});
+export class FirstAccessDto extends createZodDto(firstAccessSchema) {}

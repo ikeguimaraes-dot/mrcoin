@@ -721,9 +721,9 @@ describe('Reconhecimento de colaboradores Pipou', () => {
     try {
       await send(await tokenFor(viewer), randomUUID()).expect(403);
       await send(await tokenFor(other), randomUUID()).expect(404);
-      await send(token, randomUUID(), { ...body, employeeIds: [employees[0].id, employees[0].id] }).expect(400);
+      await send(token, randomUUID(), { ...body, employeeIds: [employees[0]!.id, employees[0]!.id] }).expect(400);
       await send(token, randomUUID(), { ...body, amount: 200 }).expect(422);
-      await send(token, randomUUID(), { ...body, employeeIds: [employees[0].id, randomUUID()] }).expect(404);
+      await send(token, randomUUID(), { ...body, employeeIds: [employees[0]!.id, randomUUID()] }).expect(404);
       expect(await prisma.distribution.count({ where: { organizationId: owner.organizationId } })).toBe(0);
       expect(await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({ remainingCoins: 250 });
       const ledger = moduleRef.get(LedgerService);
@@ -749,7 +749,7 @@ describe('Reconhecimento de colaboradores Pipou', () => {
         expect(await prisma.wallet.findUniqueOrThrow({ where: { membershipId: membership.id } })).toMatchObject({ cachedBalance: 100 });
       }
       expect(first.body).toMatchObject({ totalItems: 2, successItems: 2, failedItems: 0, status: 'COMPLETED' });
-      expect(JSON.stringify(first.body)).not.toContain(employees[0].cpf);
+      expect(JSON.stringify(first.body)).not.toContain(employees[0]!.cpf);
       const replay = await send(token, key, { ...body, employeeIds: [...body.employeeIds].reverse() }).expect(201);
       expect(replay.body).toEqual(first.body);
       await send(token, key, { ...body, amount: 101 }).expect(409);

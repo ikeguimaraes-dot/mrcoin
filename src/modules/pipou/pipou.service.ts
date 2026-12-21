@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -72,6 +73,18 @@ export class PipouService {
       // A resposta pode ter sido perdida ou outro pedido com a mesma chave pode ter concluído.
       const completed = await replay();
       if (completed) return completed;
+      throw error;
+    }
+  }
+
+  async activationContact(cnpj: string, cpf: string) {
+    try {
+      const response = await this.request({ action: 'activation', cnpj, cpf });
+      const parsed = employeeIdentitySchema.extend({ email: z.string().trim().email() }).safeParse(response);
+      if (!parsed.success || parsed.data.cpf !== cpf) throw this.unavailable();
+      return { name: parsed.data.name, email: parsed.data.email.toLowerCase() };
+    } catch (error) {
+      if (error instanceof NotFoundException || error instanceof UnprocessableEntityException) return null;
       throw error;
     }
   }

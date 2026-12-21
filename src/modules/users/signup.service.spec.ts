@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../prisma/prisma.service';
 import { encryptCpf, hashCpf } from '../../common/crypto/cpf-crypto.util';
 import { EmailPort, SendEmailParams } from '../../common/email/email.port';
+import { PipouService } from '../pipou/pipou.service';
 import { SignupService } from './signup.service';
 import { UserTokenService } from './user-token.service';
 import { CpfNotInvitedException } from './exceptions/cpf-not-invited.exception';
@@ -17,7 +18,7 @@ const fakeEmailPort: EmailPort = {
     return Promise.resolve();
   },
 };
-const signupService = new SignupService(prisma, userTokenService, fakeEmailPort);
+const signupService = new SignupService(prisma, userTokenService, fakeEmailPort, { activationContact: jest.fn() } as unknown as PipouService);
 
 const createdUserIds: string[] = [];
 

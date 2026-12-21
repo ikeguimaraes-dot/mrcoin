@@ -4,7 +4,7 @@ import { Request } from 'express';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { SignupRateLimitGuard } from '../../common/guards/signup-rate-limit.guard';
 import { SignupService } from './signup.service';
-import { RequestSignupDto, requestSignupSchema } from './dto/request-signup.schema';
+import { FirstAccessDto, firstAccessSchema, RequestSignupDto, requestSignupSchema } from './dto/request-signup.schema';
 import { VerifySignupDto, verifySignupSchema } from './dto/verify-signup.schema';
 import { RequestOtpResponseDto, UserTokenPairResponseDto } from './dto/otp-response.schema';
 import { RequestMeta } from './user-token.service';
@@ -25,6 +25,15 @@ export class SignupController {
   @ApiOkResponse({ type: RequestOtpResponseDto })
   requestOtp(@Body(new ZodValidationPipe(requestSignupSchema)) body: RequestSignupDto) {
     return this.signupService.requestOtp(body);
+  }
+
+  @Post('first-access')
+  @UseGuards(SignupRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Inicia ativação pelo CPF e envia código ao e-mail cadastrado no Pipou' })
+  @ApiOkResponse({ type: RequestOtpResponseDto })
+  firstAccess(@Body(new ZodValidationPipe(firstAccessSchema)) body: FirstAccessDto) {
+    return this.signupService.requestFirstAccess(body.cpf);
   }
 
   @Post('verify')

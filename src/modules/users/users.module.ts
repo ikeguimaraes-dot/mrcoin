@@ -1,3 +1,4 @@
+import { PipouModule } from '../pipou/pipou.module';
 import { Module } from '@nestjs/common';
 import { SignupController } from './signup.controller';
 import { SignupService } from './signup.service';
@@ -21,7 +22,7 @@ import { AccountDeletionService } from './account-deletion.service';
 import { AccountDeletionRateLimitGuard } from './account-deletion-rate-limit.guard';
 
 @Module({
-  imports: [PlatformAdminModule],
+  imports: [PlatformAdminModule, PipouModule],
   controllers: [
     AccountDeletionController,
     AccountDeletionAdminController,

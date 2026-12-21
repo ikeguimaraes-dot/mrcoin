@@ -1,5 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { PipouService } from '../pipou/pipou.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { encryptCpf, hashCpf } from '../../common/crypto/cpf-crypto.util';
 import { EMAIL_PORT, EmailPort } from '../../common/email/email.port';
@@ -33,6 +34,7 @@ export class SignupService {
     private readonly prisma: PrismaService,
     private readonly userTokenService: UserTokenService,
     @Inject(EMAIL_PORT) private readonly emailPort: EmailPort,
+    private readonly pipou: PipouService,
   ) {}
 
   async requestOtp(input: RequestSignupInput): Promise<{ expiresAt: Date }> {
@@ -43,6 +45,43 @@ export class SignupService {
       throw new CpfNotInvitedException();
     }
 
+    const employeeContact = await this.employeeContact(existingUser.id, input.cpf);
+    return this.createOtp(employeeContact ? { cpf: input.cpf, ...employeeContact } : input);
+  }
+
+  async requestFirstAccess(cpf: string): Promise<{ expiresAt: Date }> {
+    const user = await this.prisma.user.findUnique({ where: { cpfHash: hashCpf(cpf) } });
+    if (!user || user.status !== 'PENDING_CLAIM') throw new CpfNotInvitedException();
+    const contact = await this.employeeContact(user.id, cpf);
+    if (!contact) throw this.missingEmployeeContact();
+    return this.createOtp({ cpf, ...contact });
+  }
+
+  private async employeeContact(userId: string, cpf: string) {
+    const memberships = await this.prisma.membership.findMany({
+      where: { userId, OR: [{ type: 'EMPLOYEE' }, { externalRef: { startsWith: 'pipou:' } }] },
+      select: { status: true, departedAt: true, organization: { select: { cnpj: true, status: true } } },
+    });
+    if (!memberships.length) return null;
+
+    const companies = [...new Set(memberships.filter(m => m.status === 'ACTIVE' && !m.departedAt && m.organization.status === 'ACTIVE').map(m => m.organization.cnpj))];
+    const contacts = (await Promise.all(companies.map(cnpj => this.pipou.activationContact(cnpj, cpf))))
+      .filter((contact): contact is NonNullable<typeof contact> => contact !== null);
+    if (!contacts.length || new Set(contacts.map(contact => contact.email)).size !== 1) {
+      throw this.missingEmployeeContact();
+    }
+    return contacts[0];
+  }
+
+  private missingEmployeeContact() {
+    return new ConflictException({
+      code: 'EMPLOYEE_CONTACT_UNAVAILABLE',
+      message: 'Não foi possível confirmar seu e-mail cadastrado no Pipou. Procure o RH da sua empresa para atualizar o cadastro.',
+    });
+  }
+
+  private async createOtp(input: RequestSignupInput): Promise<{ expiresAt: Date }> {
+    const cpfHash = hashCpf(input.cpf);
     const rawCode = generateOtpCode();
     const codeHash = hashOtpCode(rawCode);
     const expiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000);
@@ -103,6 +142,13 @@ export class SignupService {
       throw new OtpInvalidException();
     }
 
+    const claimant = await this.prisma.user.findUnique({ where: { cpfHash } });
+    if (!claimant || claimant.status !== 'PENDING_CLAIM') throw new CpfNotInvitedException();
+    const contact = await this.employeeContact(claimant.id, input.cpf);
+    if (contact && contact.email !== pending.email.trim().toLowerCase()) {
+      throw this.missingEmployeeContact();
+    }
+
     // argon2 é CPU-bound — hasheia fora da transação pra não segurar a conexão do banco
     // presa esperando o hash.
     const passwordHash = await hashPassword(input.password);
@@ -117,13 +163,22 @@ export class SignupService {
         throw new CpfNotInvitedException();
       }
 
-      // Só agora, com o OTP confirmado no e-mail que a pessoa acabou de informar, é seguro
-      // promover pra ACTIVE e gravar esse contato — nunca antes disso. Já sai com senha
-      // definida (requisito do novo login por CPF+senha).
-      const user = await tx.user.update({
-        where: { id: existingUser.id },
-        data: { name: pending.name, phone: pending.phone, email: pending.email, status: 'ACTIVE', passwordHash },
+      // O código foi confirmado no contato autorizado; a ativação e consumo do código
+      // são atômicos, mesmo quando duas confirmações chegam simultaneamente.
+      if (!contact && await tx.membership.count({
+        where: { userId: existingUser.id, OR: [{ type: 'EMPLOYEE' }, { externalRef: { startsWith: 'pipou:' } }] },
+      })) throw this.missingEmployeeContact();
+      const consumed = await tx.userSignupRequest.updateMany({
+        where: { id: pending.id, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: OTP_MAX_ATTEMPTS } },
+        data: { consumedAt: new Date() },
       });
+      if (consumed.count !== 1) throw new OtpNotFoundException();
+      const updated = await tx.user.updateMany({
+        where: { id: existingUser.id, status: 'PENDING_CLAIM' },
+        data: { name: contact?.name ?? pending.name, phone: pending.phone, email: contact?.email ?? pending.email, status: 'ACTIVE', passwordHash },
+      });
+      if (updated.count !== 1) throw new CpfNotInvitedException();
+      const user = existingUser;
 
       // Prova o CPF uma vez só, não um vínculo específico — ativa TODAS as memberships
       // pendentes desse CPF de uma vez (podem ser de mais de uma organização, se mais de uma
@@ -135,8 +190,6 @@ export class SignupService {
       for (const membership of memberships) {
         await this.ensureWalletForMembership(tx, membership.id);
       }
-
-      await tx.userSignupRequest.update({ where: { id: pending.id }, data: { consumedAt: new Date() } });
 
       return { userId: user.id };
     });
