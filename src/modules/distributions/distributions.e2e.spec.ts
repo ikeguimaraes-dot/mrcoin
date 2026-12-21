@@ -645,3 +645,72 @@ describe('GET /admin/distributions', () => {
     expect((response.body as ListDistributionsResponseBody).items).toEqual([]);
   });
 });
+
+
+describe('Reconhecimento de colaboradores Pipou', () => {
+  it('vincula pelo CNPJ do admin, rejeita colaborador externo e distribui uma única vez', async () => {
+    const owner = await createAdmin('OWNER');
+    const other = await createAdmin('OWNER');
+    const viewer = await createAdmin('VIEWER');
+    const org = await prisma.organization.findUniqueOrThrow({ where: { id: owner.organizationId } });
+    const ownerToken = await tokenFor(owner);
+    const otherToken = await tokenFor(other);
+    const viewerToken = await tokenFor(viewer);
+    const employeeId = randomUUID();
+    const employeeCpf = randomCpf();
+    const batch = await createPaidBatch(owner.organizationId, 500, 30);
+    const value = await prisma.organizationValue.findFirstOrThrow({ where: { organizationId: owner.organizationId } });
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation((_url, options) => {
+      if (typeof options?.body !== 'string') throw new Error('Expected JSON body');
+      const payload = JSON.parse(options.body) as { action: string; cnpj: string; employeeId?: string };
+      if (payload.cnpj !== org.cnpj) return Promise.resolve(new Response(JSON.stringify(payload.action === 'list'
+        ? { matched: false, items: [], total: 0 } : { error: 'not found' }), { status: payload.action === 'list' ? 200 : 404 }));
+      if (payload.action === 'list') return Promise.resolve(new Response(JSON.stringify({
+        matched: true, company: { name: 'Pipou Teste', color: '#eab308' }, total: 1, nextOffset: null,
+        items: [{ id: employeeId, name: 'Colaborador teste', jobTitle: 'Atendente', department: null, unit: 'Unidade', canReward: true, cpf: employeeCpf }],
+      })));
+      if (payload.employeeId !== employeeId) return Promise.resolve(new Response('{}', { status: 404 }));
+      return Promise.resolve(new Response(JSON.stringify({ id: employeeId, name: 'Colaborador teste', cpf: employeeCpf })));
+    });
+    try {
+      await request(server).get('/admin/pipou/employees').expect(401);
+      const list = await request(server).get('/admin/pipou/employees').set('Authorization', `Bearer ${ownerToken}`).expect(200);
+      expect(list.body).toMatchObject({ matched: true, total: 1, items: [{ id: employeeId }] });
+      expect(JSON.stringify(list.body)).not.toContain(employeeCpf);
+      const otherList = await request(server).get('/admin/pipou/employees').set('Authorization', `Bearer ${otherToken}`).expect(200);
+      expect(otherList.body).toMatchObject({ matched: false, items: [] });
+      const endpoint = `/admin/pipou/employees/${employeeId}/reward`;
+      const body = { amount: 100, organizationValueId: value.id, message: 'Excelente atendimento!' };
+      const key = randomUUID();
+      await request(server).post(endpoint).set('Authorization', `Bearer ${viewerToken}`).set('Idempotency-Key', key).send(body).expect(403);
+      await request(server).post(endpoint).set('Authorization', `Bearer ${otherToken}`).set('Idempotency-Key', key).send(body).expect(404);
+      const send = () => request(server).post(endpoint).set('Authorization', `Bearer ${ownerToken}`).set('Idempotency-Key', key).send(body);
+      const first = await send().expect(201);
+      const employeeUser = await prisma.user.findUniqueOrThrow({ where: { cpfHash: hashCpf(employeeCpf) } });
+      createdUserIds.push(employeeUser.id);
+      const second = await send().expect(201);
+      expect((first.body as CreateDistributionResponseBody).distribution.id).toBe((second.body as CreateDistributionResponseBody).distribution.id);
+      expect(await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({ remainingCoins: 400 });
+      const membership = await prisma.membership.findUniqueOrThrow({ where: { userId_organizationId: { userId: employeeUser.id, organizationId: owner.organizationId } } });
+      expect(membership).toMatchObject({ type: 'EMPLOYEE', externalRef: `pipou:${employeeId}` });
+      expect(await prisma.wallet.findUniqueOrThrow({ where: { membershipId: membership.id } })).toMatchObject({ cachedBalance: 100 });
+      expect(JSON.stringify(first.body)).not.toContain(employeeCpf);
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  it('salva logo e cor somente para o OWNER do tenant', async () => {
+    const owner = await createAdmin('OWNER');
+    const manager = await createAdmin('MANAGER');
+    const ownerToken = await tokenFor(owner);
+    const managerToken = await tokenFor(manager);
+    const branding = { logoDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvV0AAAAASUVORK5CYII=', accentColor: '#2F6A4D' };
+    await request(server).patch('/organizations/me/branding').set('Authorization', `Bearer ${managerToken}`).send(branding).expect(403);
+    await request(server).patch('/organizations/me/branding').set('Authorization', `Bearer ${ownerToken}`).send({ logoDataUrl: 'data:image/svg+xml;base64,AAA=' }).expect(400);
+    const saved = await request(server).patch('/organizations/me/branding').set('Authorization', `Bearer ${ownerToken}`).send(branding).expect(200);
+    expect(saved.body).toEqual(branding);
+    const own = await request(server).get('/organizations/me/branding').set('Authorization', `Bearer ${ownerToken}`).expect(200);
+    expect(own.body).toEqual(branding);
+    const other = await request(server).get('/organizations/me/branding').set('Authorization', `Bearer ${managerToken}`).expect(200);
+    expect(other.body).toEqual({ logoDataUrl: null, accentColor: null });
+  });
+});

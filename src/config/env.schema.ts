@@ -29,6 +29,9 @@ export const envSchema = z
     PLATFORM_ADMIN_JWT_SECRET: z.string().min(32),
     MFA_ENCRYPTION_KEY: z.string().regex(/^[0-9a-f]{64}$/i, 'deve ter 32 bytes em hex (64 caracteres)'),
     ADMIN_PANEL_URL: z.string().url().default('http://localhost:3001'),
+    PIPOU_DIRECTORY_URL: z.string().url().optional(),
+    PIPOU_DIRECTORY_ANON_KEY: z.string().min(1).optional(),
+    PIPOU_DIRECTORY_KEY: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     // Compra de lote virou aprovação manual pela plataforma (mrcoin recebe o Pix fora do
     // sistema e um platform admin confirma) — o código do Asaas fica no repo, desligado por
     // padrão. ASAAS_API_KEY/ASAAS_WEBHOOK_SECRET só são exigidas quando isso for religado

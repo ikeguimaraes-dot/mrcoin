@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ConversionRateService } from '../settings/conversion-rate.service';
+import { UpdateOrganizationBrandingInput } from './dto/organization-branding.schema';
 import { UpdateOrganizationInput } from './dto/update-organization.schema';
 import { SAFE_ORGANIZATION_SELECT, SafeOrganization } from './safe-organization.util';
 
@@ -32,6 +33,35 @@ export class OrganizationsService {
         effectiveSince: rate.createdAt,
       },
     };
+  }
+
+  getBranding(organizationId: string) {
+    return this.prisma.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+      select: { logoDataUrl: true, accentColor: true },
+    });
+  }
+
+  async updateBranding(organizationId: string, adminUserId: string, input: UpdateOrganizationBrandingInput, ip?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const admin = await tx.adminUser.findFirst({
+        where: { id: adminUserId, organizationId, status: 'ACTIVE', role: 'OWNER' },
+        select: { id: true },
+      });
+      if (!admin) throw new ForbiddenException();
+      const result = await tx.organization.update({
+        where: { id: organizationId },
+        data: input,
+        select: { logoDataUrl: true, accentColor: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId, actorAdminUserId: adminUserId, action: 'ORGANIZATION_BRANDING_UPDATED',
+          payload: { hasLogo: Boolean(result.logoDataUrl), accentColor: result.accentColor }, ip: ip ?? 'unknown',
+        },
+      });
+      return result;
+    });
   }
 
   async update(organizationId: string, input: UpdateOrganizationInput): Promise<OrganizationWithConversionRate> {

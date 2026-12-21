@@ -1,4 +1,8 @@
-import { Body, Controller, Get, Patch } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Req } from '@nestjs/common';
+import { Request } from 'express';
+import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
+import { AdminJwtPayload } from '../../common/guards/jwt-payload.types';
+import { OrganizationBrandingDto, UpdateOrganizationBrandingDto, updateBrandingSchema } from './dto/organization-branding.schema';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AdminRole } from '@prisma/client';
 import { AdminAuth } from '../../common/decorators/admin-auth.decorator';
@@ -20,6 +24,27 @@ export class OrganizationsController {
   @ApiOkResponse({ type: OrganizationResponseDto })
   getMyOrganization(@TenantOrganizationId() organizationId: string) {
     return this.organizationsService.getById(organizationId);
+  }
+
+  @Get('me/branding')
+  @AdminAuth()
+  @ApiOperation({ summary: 'Identidade visual da empresa autenticada' })
+  @ApiOkResponse({ type: OrganizationBrandingDto })
+  getBranding(@TenantOrganizationId() organizationId: string) {
+    return this.organizationsService.getBranding(organizationId);
+  }
+
+  @Patch('me/branding')
+  @AdminAuth(AdminRole.OWNER)
+  @ApiOperation({ summary: 'Atualiza logo e cor da empresa (OWNER)' })
+  @ApiOkResponse({ type: OrganizationBrandingDto })
+  updateBranding(
+    @TenantOrganizationId() organizationId: string,
+    @CurrentAdmin() admin: AdminJwtPayload,
+    @Body(new ZodValidationPipe(updateBrandingSchema)) body: UpdateOrganizationBrandingDto,
+    @Req() request: Request,
+  ) {
+    return this.organizationsService.updateBranding(organizationId, admin.sub, body, request.ip);
   }
 
   @Patch('me')

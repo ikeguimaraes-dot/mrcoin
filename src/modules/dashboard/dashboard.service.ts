@@ -47,7 +47,7 @@ export class DashboardService {
     const [batchAgg, walletAgg, debitAgg, reversalAgg] = await Promise.all([
       this.prisma.coinBatch.aggregate({
         _sum: { remainingCoins: true },
-        where: { organizationId, status: 'PAID' },
+        where: { organizationId, status: 'PAID', expiresAt: { gt: new Date() } },
       }),
       this.prisma.wallet.aggregate({
         _sum: { cachedBalance: true },

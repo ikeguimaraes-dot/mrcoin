@@ -12,6 +12,7 @@ const runtimeProviders = process.env.NODE_ENV === 'test' ? [] : [ProcessDistribu
 @Module({
   imports: [LedgerModule, BullModule.registerQueue({ name: QUEUE_PROCESS_DISTRIBUTION })],
   controllers: [DistributionsController],
+  exports: [DistributionsService],
   providers: [DistributionsService, DistributionsCsvService, ...runtimeProviders],
 })
 export class DistributionsModule {}

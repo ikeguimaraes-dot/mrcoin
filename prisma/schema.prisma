@@ -172,6 +172,8 @@ model Organization {
   status          OrganizationStatus @default(ACTIVE)
   plan            OrganizationPlan   @default(TRIAL)
   asaasCustomerId String?            @unique
+  logoDataUrl     String?
+  accentColor     String?
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
 

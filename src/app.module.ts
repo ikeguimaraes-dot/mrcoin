@@ -29,6 +29,7 @@ import { WalletsModule } from './modules/wallets/wallets.module';
 import { BillingModule } from './modules/billing/billing.module';
 import { BatchesModule } from './modules/batches/batches.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
+import { PipouModule } from './modules/pipou/pipou.module';
 import { DistributionsModule } from './modules/distributions/distributions.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { MembersModule } from './modules/members/members.module';
@@ -85,6 +86,7 @@ import { OrganizationValuesModule } from './modules/organization-values/organiza
     BatchesModule,
     WebhooksModule,
     DistributionsModule,
+    PipouModule,
     DashboardModule,
     MembersModule,
     PartnersModule,
