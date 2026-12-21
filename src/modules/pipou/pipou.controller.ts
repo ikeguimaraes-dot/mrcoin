@@ -10,6 +10,8 @@ import { AdminJwtPayload } from '../../common/guards/jwt-payload.types';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { DistributeIndividualResponseDto } from '../distributions/dto/distribution-item-response.schema';
 import { DirectoryQueryDto, DirectoryResponseDto, directoryQuerySchema, RewardEmployeeDto, rewardEmployeeSchema } from './pipou.schema';
+import { DistributionResponseDto } from '../distributions/dto/distribution-response.schema';
+import { RewardGroupDto, rewardGroupSchema } from './pipou.schema';
 import { PipouService } from './pipou.service';
 
 @ApiTags('pipou')
@@ -27,6 +29,24 @@ export class PipouController {
     @Query(new ZodValidationPipe(directoryQuerySchema)) query: DirectoryQueryDto,
   ) {
     return this.pipou.list(organizationId, admin.sub, query);
+  }
+
+  @Post('reward-group')
+  @AdminAuth(AdminRole.OWNER, AdminRole.MANAGER)
+  @AuditAction('DISTRIBUTION_CREATED')
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  @ApiOperation({ summary: 'Premia vários colaboradores ativos numa única distribuição' })
+  @ApiCreatedResponse({ type: DistributionResponseDto })
+  rewardGroup(
+    @TenantOrganizationId() organizationId: string,
+    @CurrentAdmin() admin: AdminJwtPayload,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body(new ZodValidationPipe(rewardGroupSchema)) input: RewardGroupDto,
+  ) {
+    if (!key || !z.string().uuid().safeParse(key).success) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'Identificador de operação inválido.' });
+    }
+    return this.pipou.rewardGroup(organizationId, admin.sub, input, key);
   }
 
   @Post(':employeeId/reward')

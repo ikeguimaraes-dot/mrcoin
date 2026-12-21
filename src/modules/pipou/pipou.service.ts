@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Env } from '../../config/env.schema';
 import { DistributionsService } from '../distributions/distributions.service';
-import { directoryResponseSchema, DirectoryQuery, employeeIdentitySchema, RewardEmployeeInput } from './pipou.schema';
+import { directoryResponseSchema, DirectoryQuery, employeeIdentitySchema, RewardEmployeeInput, RewardGroupInput } from './pipou.schema';
 
 @Injectable()
 export class PipouService {
@@ -41,6 +41,38 @@ export class PipouService {
       const existing = await this.prisma.distribution.findUnique({ where: { idempotencyKey }, select: { id: true } });
       if (!existing) throw error;
       return this.distributions.distributeIndividual(organizationId, adminUserId, distribution, idempotencyKey);
+    }
+  }
+
+  async rewardGroup(organizationId: string, adminUserId: string, input: RewardGroupInput, key: string) {
+    const cnpj = await this.authorizedCompany(organizationId, adminUserId, true);
+    const operationKey = `pipou-group:${key}`;
+    const { employeeIds, ...recognition } = input;
+    const refs = employeeIds.map(id => `pipou:${id}`);
+    const replay = () => this.distributions.replayGroup(organizationId, operationKey, refs, recognition);
+    const existing = await replay();
+    if (existing) return existing;
+
+    const employees = await Promise.all(employeeIds.map(async employeeId => {
+      const result = await this.request({ action: 'resolve', cnpj, employeeId });
+      const parsed = employeeIdentitySchema.safeParse(result);
+      if (!parsed.success || parsed.data.id !== employeeId) throw this.unavailable();
+      return {
+        cpf: parsed.data.cpf,
+        name: parsed.data.name,
+        externalRef: `pipou:${employeeId}`,
+        membershipType: 'EMPLOYEE' as const,
+        ...recognition,
+      };
+    }));
+
+    try {
+      return await this.distributions.distributeGroup(organizationId, adminUserId, employees, recognition, operationKey);
+    } catch (error) {
+      // A resposta pode ter sido perdida ou outro pedido com a mesma chave pode ter concluído.
+      const completed = await replay();
+      if (completed) return completed;
+      throw error;
     }
   }
 

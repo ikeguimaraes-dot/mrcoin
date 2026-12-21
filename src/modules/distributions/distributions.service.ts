@@ -1,4 +1,4 @@
-import { HttpException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { DistributionItem, Prisma } from '@prisma/client';
@@ -182,6 +182,76 @@ export class DistributionsService {
     await this.notifyBestEffort(userId, input.amount);
 
     return { distribution, item };
+  }
+
+  async replayGroup(
+    organizationId: string,
+    key: string,
+    refs: string[],
+    recognition: { amount: number; organizationValueId: string; message: string },
+  ): Promise<SafeDistribution | null> {
+    const existing = await this.prisma.distribution.findUnique({
+      where: { idempotencyKey: key },
+      select: { ...SAFE_DISTRIBUTION_SELECT, items: { select: { externalRef: true, amount: true } } },
+    });
+    if (!existing) return null;
+    const { items, ...distribution } = existing;
+    const expected = new Set(refs);
+    if (distribution.organizationId !== organizationId ||
+        distribution.organizationValueId !== recognition.organizationValueId ||
+        distribution.message !== recognition.message ||
+        items.length !== expected.size ||
+        items.some(item => !item.externalRef || !expected.delete(item.externalRef) || item.amount !== recognition.amount)) {
+      throw new IdempotencyConflictException(key);
+    }
+    return distribution;
+  }
+
+  async distributeGroup(
+    organizationId: string,
+    adminUserId: string,
+    recipients: CreateDistributionInput[],
+    recognition: { amount: number; organizationValueId: string; message: string },
+    key: string,
+  ): Promise<SafeDistribution> {
+    if (new Set(recipients.map(recipient => hashCpf(recipient.cpf))).size !== recipients.length) {
+      throw new BadRequestException({ code: 'DUPLICATE_RECIPIENT', message: 'Há colaboradores com o mesmo CPF. Corrija o cadastro no Pipou.' });
+    }
+    const { distribution, userIds } = await this.prisma.$transaction(async tx => {
+      const value = await resolveRecognitionValue(tx, organizationId, recognition.organizationValueId);
+      await planFifoOrThrow(tx, organizationId, recognition.amount * recipients.length);
+      const distribution = await tx.distribution.create({
+        data: {
+          organizationId, adminUserId, message: recognition.message, organizationValueId: value.id,
+          totalItems: recipients.length, successItems: recipients.length, failedItems: 0,
+          status: 'COMPLETED', idempotencyKey: key,
+        },
+        select: SAFE_DISTRIBUTION_SELECT,
+      });
+      const description = buildDistributionDescription({ recognitionValueName: value.name, hasMessage: true });
+      const userIds: string[] = [];
+      for (const recipient of recipients) {
+        const plan = await planFifoOrThrow(tx, organizationId, recognition.amount);
+        const { userId, membershipId, walletId } = await ensureUserMembershipWallet(tx, {
+          cpfEncrypted: encryptCpf(recipient.cpf), cpfHash: hashCpf(recipient.cpf),
+          name: recipient.name, organizationId, membershipType: recipient.membershipType, externalRef: recipient.externalRef,
+        });
+        const item = await tx.distributionItem.create({
+          data: {
+            distributionId: distribution.id, membershipId, amount: recognition.amount, status: 'OK',
+            name: recipient.name, membershipType: recipient.membershipType, externalRef: recipient.externalRef,
+          },
+        });
+        await executeFifoPlan(tx, this.ledgerService, plan, organizationId, {
+          walletId, referenceType: 'DISTRIBUTION', referenceId: item.id, description,
+          distributionItemId: item.id, idempotencyKeyPrefix: `distribution-item:${item.id}`,
+        });
+        userIds.push(userId);
+      }
+      return { distribution, userIds };
+    }, { maxWait: 15_000, timeout: 30_000 });
+    await Promise.all(userIds.map(userId => this.notifyBestEffort(userId, recognition.amount)));
+    return distribution;
   }
 
   private replayExisting(

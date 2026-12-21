@@ -34,3 +34,13 @@ export const rewardEmployeeSchema = z.object({
 });
 export type RewardEmployeeInput = z.infer<typeof rewardEmployeeSchema>;
 export class RewardEmployeeDto extends createZodDto(rewardEmployeeSchema) {}
+
+export const MAX_GROUP_REWARD_EMPLOYEES = 50;
+export const rewardGroupSchema = rewardEmployeeSchema.extend({
+  employeeIds: z.array(z.string().uuid()).min(2).max(MAX_GROUP_REWARD_EMPLOYEES),
+}).refine(
+  ({ employeeIds, amount }) => new Set(employeeIds).size === employeeIds.length && amount * employeeIds.length <= 2147483647,
+  { message: 'Seleção duplicada ou total de coins acima do limite.' },
+);
+export type RewardGroupInput = z.infer<typeof rewardGroupSchema>;
+export class RewardGroupDto extends createZodDto(rewardGroupSchema) {}

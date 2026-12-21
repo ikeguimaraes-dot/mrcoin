@@ -698,6 +698,66 @@ describe('Reconhecimento de colaboradores Pipou', () => {
     } finally { fetchMock.mockRestore(); }
   });
 
+  it('premia um grupo de forma atômica, com replay e validação de tenant e estoque', async () => {
+    const owner = await createAdmin('OWNER');
+    const other = await createAdmin('OWNER');
+    const viewer = await createAdmin('VIEWER');
+    const org = await prisma.organization.findUniqueOrThrow({ where: { id: owner.organizationId } });
+    const token = await tokenFor(owner);
+    const batch = await createPaidBatch(owner.organizationId, 250, 30);
+    const value = await prisma.organizationValue.findFirstOrThrow({ where: { organizationId: owner.organizationId } });
+    const employees = Array.from({ length: 2 }, (_, index) => ({ id: randomUUID(), name: `Pessoa ${index}`, cpf: randomCpf() }));
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation((_url, options) => {
+      const payload = JSON.parse(String(options?.body)) as { cnpj: string; employeeId: string };
+      const employee = employees.find(e => e.id === payload.employeeId);
+      return Promise.resolve(payload.cnpj === org.cnpj && employee
+        ? new Response(JSON.stringify(employee))
+        : new Response('{}', { status: 404 }));
+    });
+    const endpoint = '/admin/pipou/employees/reward-group';
+    const body = { employeeIds: employees.map(e => e.id), amount: 100, message: 'Excelente trabalho!', organizationValueId: value.id };
+    const send = (auth: string, key: string, payload = body) => request(server).post(endpoint)
+      .set('Authorization', `Bearer ${auth}`).set('Idempotency-Key', key).send(payload);
+    try {
+      await send(await tokenFor(viewer), randomUUID()).expect(403);
+      await send(await tokenFor(other), randomUUID()).expect(404);
+      await send(token, randomUUID(), { ...body, employeeIds: [employees[0].id, employees[0].id] }).expect(400);
+      await send(token, randomUUID(), { ...body, amount: 200 }).expect(422);
+      await send(token, randomUUID(), { ...body, employeeIds: [employees[0].id, randomUUID()] }).expect(404);
+      expect(await prisma.distribution.count({ where: { organizationId: owner.organizationId } })).toBe(0);
+      expect(await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({ remainingCoins: 250 });
+      const ledger = moduleRef.get(LedgerService);
+      const originalPost = ledger.post.bind(ledger);
+      let calls = 0;
+      const spy = jest.spyOn(ledger, 'post').mockImplementation((...args) => {
+        if (++calls === 2) return Promise.reject(new Error('Falha simulada no segundo colaborador'));
+        return originalPost(...args);
+      });
+      try {
+        await send(token, randomUUID()).expect(500);
+      } finally { spy.mockRestore(); }
+      expect(await prisma.distribution.count({ where: { organizationId: owner.organizationId } })).toBe(0);
+      expect(await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({ remainingCoins: 250 });
+      expect(await prisma.user.count({ where: { cpfHash: { in: employees.map(e => hashCpf(e.cpf)) } } })).toBe(0);
+      const key = randomUUID();
+      const [first, concurrent] = await Promise.all([send(token, key).expect(201), send(token, key).expect(201)]);
+      expect(concurrent.body).toEqual(first.body);
+      for (const employee of employees) {
+        const user = await prisma.user.findUniqueOrThrow({ where: { cpfHash: hashCpf(employee.cpf) } });
+        createdUserIds.push(user.id);
+        const membership = await prisma.membership.findUniqueOrThrow({ where: { userId_organizationId: { userId: user.id, organizationId: owner.organizationId } } });
+        expect(await prisma.wallet.findUniqueOrThrow({ where: { membershipId: membership.id } })).toMatchObject({ cachedBalance: 100 });
+      }
+      expect(first.body).toMatchObject({ totalItems: 2, successItems: 2, failedItems: 0, status: 'COMPLETED' });
+      expect(JSON.stringify(first.body)).not.toContain(employees[0].cpf);
+      const replay = await send(token, key, { ...body, employeeIds: [...body.employeeIds].reverse() }).expect(201);
+      expect(replay.body).toEqual(first.body);
+      await send(token, key, { ...body, amount: 101 }).expect(409);
+      expect(await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({ remainingCoins: 50 });
+      expect(await prisma.distribution.count({ where: { organizationId: owner.organizationId } })).toBe(1);
+    } finally { fetchMock.mockRestore(); }
+  });
+
   it('salva logo e cor somente para o OWNER do tenant', async () => {
     const owner = await createAdmin('OWNER');
     const manager = await createAdmin('MANAGER');
