@@ -1,13 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AdminUser } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { verifyPassword } from './password.util';
+import { hashPassword, verifyPassword } from './password.util';
 import { RequestMeta, TokenPair, TokenService } from './token.service';
 import { MfaService } from './mfa.service';
 import { InvalidCredentialsException } from './exceptions/invalid-credentials.exception';
+import { FirstPasswordInput } from './dto/login.schema';
 import { MFA_MANDATORY_ROLES } from './auth.constants';
 
 export type LoginResult =
+  | { status: 'PASSWORD_CHANGE_REQUIRED' }
   | { status: 'MFA_REQUIRED'; mfaChallengeToken: string }
   | { status: 'MFA_SETUP_REQUIRED'; mfaChallengeToken: string }
   | ({ status: 'OK' } & TokenPair);
@@ -33,7 +35,7 @@ export class AuthService {
 
     const passwordValid = await verifyPassword(admin.passwordHash, password);
 
-    if (!passwordValid) {
+    if (!passwordValid || admin.status !== 'ACTIVE') {
       await this.prisma.auditLog.create({
         data: {
           organizationId: admin.organizationId,
@@ -46,17 +48,44 @@ export class AuthService {
       throw new InvalidCredentialsException();
     }
 
+    if (admin.mustChangePassword) return { status: 'PASSWORD_CHANGE_REQUIRED' };
+    return this.nextLoginStep(admin, meta);
+  }
+
+  async changeInitialPassword(input: FirstPasswordInput, meta: RequestMeta = {}): Promise<LoginResult> {
+    const admin = await this.prisma.adminUser.findUnique({ where: { email: input.email.toLowerCase() } });
+    if (!admin || admin.status !== 'ACTIVE' || !admin.mustChangePassword ||
+        !await verifyPassword(admin.passwordHash, input.password)) {
+      throw new InvalidCredentialsException();
+    }
+    const passwordHash = await hashPassword(input.newPassword);
+    const updated = await this.prisma.$transaction(async tx => {
+      const result = await tx.adminUser.updateMany({
+        where: { id: admin.id, passwordHash: admin.passwordHash, mustChangePassword: true, status: 'ACTIVE' },
+        data: { passwordHash, mustChangePassword: false, ...(admin.mfaEnabled ? {} : { mfaSecret: null }) },
+      });
+      if (result.count !== 1) throw new InvalidCredentialsException();
+      await tx.refreshToken.updateMany({ where: { adminUserId: admin.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.auditLog.create({
+        data: { organizationId: admin.organizationId, actorAdminUserId: admin.id, action: 'ADMIN_INITIAL_PASSWORD_CHANGED', payload: {}, ip: meta.ip ?? 'unknown' },
+      });
+      return tx.adminUser.findUniqueOrThrow({ where: { id: admin.id } });
+    });
+    return this.nextLoginStep(updated, meta);
+  }
+
+  private async nextLoginStep(admin: AdminUser, meta: RequestMeta): Promise<LoginResult> {
     if (admin.mfaEnabled) {
       return {
         status: 'MFA_REQUIRED',
-        mfaChallengeToken: await this.tokenService.issueMfaChallengeToken(admin.id),
+        mfaChallengeToken: await this.tokenService.issueMfaChallengeToken(admin.id, admin.passwordHash),
       };
     }
 
     if (MFA_MANDATORY_ROLES.includes(admin.role)) {
       return {
         status: 'MFA_SETUP_REQUIRED',
-        mfaChallengeToken: await this.tokenService.issueMfaChallengeToken(admin.id),
+        mfaChallengeToken: await this.tokenService.issueMfaChallengeToken(admin.id, admin.passwordHash),
       };
     }
 

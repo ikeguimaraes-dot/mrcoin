@@ -6,7 +6,7 @@ import { PlatformAdminJwtPayload } from '../../../common/guards/jwt-payload.type
 import { PlatformAdminAuth } from '../decorators/platform-admin-auth.decorator';
 import { CurrentPlatformAdmin } from '../decorators/current-platform-admin.decorator';
 import { AdminProfileDto } from '../../auth/dto/admin-summary.schema';
-import { CreateOrganizationAdminDto, createOrganizationAdminSchema, OrganizationAccessDto } from './dto/organization-access.schema';
+import { CreateOrganizationAdminDto, createOrganizationAdminSchema, OrganizationAccessDto, ResetInitialAdminPasswordDto, resetInitialAdminPasswordSchema } from './dto/organization-access.schema';
 import { PlatformOrganizationAccessService } from './platform-organization-access.service';
 
 @ApiTags('platform-organization-access')
@@ -20,6 +20,19 @@ export class PlatformOrganizationAccessController {
   @ApiOkResponse({ type: OrganizationAccessDto })
   list(@Param('organizationId') organizationId: string) {
     return this.accessService.list(organizationId);
+  }
+
+  @Post(':adminId/initial-password')
+  @ApiOperation({ summary: 'Reemite a senha inicial de um administrador que ainda não ativou o acesso' })
+  @ApiCreatedResponse({ type: AdminProfileDto })
+  resetInitialPassword(
+    @Param('organizationId') organizationId: string,
+    @Param('adminId') adminId: string,
+    @Body(new ZodValidationPipe(resetInitialAdminPasswordSchema)) body: ResetInitialAdminPasswordDto,
+    @CurrentPlatformAdmin() platformAdmin: PlatformAdminJwtPayload,
+    @Req() request: Request,
+  ) {
+    return this.accessService.resetInitialPassword(platformAdmin.sub, organizationId, adminId, body.password, request.ip);
   }
 
   @Post()

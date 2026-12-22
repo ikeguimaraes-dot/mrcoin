@@ -159,7 +159,7 @@ export class AdminInvitesService {
     if (MFA_MANDATORY_ROLES.includes(admin.role)) {
       return {
         status: 'MFA_SETUP_REQUIRED',
-        mfaChallengeToken: await this.tokenService.issueMfaChallengeToken(admin.id),
+        mfaChallengeToken: await this.tokenService.issueMfaChallengeToken(admin.id, admin.passwordHash),
       };
     }
 

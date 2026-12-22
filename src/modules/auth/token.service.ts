@@ -43,9 +43,9 @@ export class TokenService {
     );
   }
 
-  issueMfaChallengeToken(adminUserId: string): Promise<string> {
+  issueMfaChallengeToken(adminUserId: string, passwordHash: string): Promise<string> {
     return this.jwtService.signAsync(
-      { sub: adminUserId, type: 'mfa_challenge' },
+      { sub: adminUserId, type: 'mfa_challenge', passwordVersion: createHash('sha256').update(passwordHash).digest('hex') },
       { expiresIn: MFA_CHALLENGE_TTL_SECONDS },
     );
   }
@@ -67,7 +67,7 @@ export class TokenService {
       include: { adminUser: true },
     });
 
-    if (!existing) {
+    if (!existing || existing.adminUser.mustChangePassword || existing.adminUser.status !== 'ACTIVE') {
       throw new InvalidRefreshTokenException();
     }
 

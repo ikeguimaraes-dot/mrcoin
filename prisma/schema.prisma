@@ -200,6 +200,7 @@ model AdminUser {
   name           String
   email          String          @unique
   passwordHash   String
+  mustChangePassword Boolean     @default(false)
   role           AdminRole
   mfaEnabled     Boolean         @default(false)
   mfaSecret      String?

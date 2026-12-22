@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
@@ -9,7 +11,7 @@ const INVALID_TOKEN_RESPONSE = { code: 'UNAUTHORIZED', message: 'Token inválido
 /** Só aceita mfaChallengeToken (type: 'mfa_challenge') — usado por POST /auth/mfa/verify. */
 @Injectable()
 export class MfaChallengeGuard implements CanActivate {
-  constructor(private readonly jwtService: JwtService) {}
+  constructor(private readonly jwtService: JwtService, private readonly prisma: PrismaService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<Request>();
@@ -23,6 +25,15 @@ export class MfaChallengeGuard implements CanActivate {
     }
 
     if (payload.type !== 'mfa_challenge') {
+      throw new UnauthorizedException(INVALID_TOKEN_RESPONSE);
+    }
+
+    const admin = await this.prisma.adminUser.findUnique({
+      where: { id: payload.sub },
+      select: { status: true, mustChangePassword: true, passwordHash: true },
+    });
+    if (!admin || admin.status !== 'ACTIVE' || admin.mustChangePassword ||
+        (payload.type === 'mfa_challenge' && payload.passwordVersion !== createHash('sha256').update(admin.passwordHash).digest('hex'))) {
       throw new UnauthorizedException(INVALID_TOKEN_RESPONSE);
     }
 

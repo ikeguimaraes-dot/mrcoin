@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { tokenPairSchema } from './token-pair.schema';
 
 export const loginResponseSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('PASSWORD_CHANGE_REQUIRED') }),
   z.object({ status: z.literal('MFA_REQUIRED'), mfaChallengeToken: z.string() }),
   z.object({ status: z.literal('MFA_SETUP_REQUIRED'), mfaChallengeToken: z.string() }),
   z.object({ status: z.literal('OK') }).merge(tokenPairSchema),

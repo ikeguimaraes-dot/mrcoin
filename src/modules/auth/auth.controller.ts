@@ -12,7 +12,7 @@ import { MfaService } from './mfa.service';
 import { AdminDirectoryService } from './admin-directory.service';
 import { MfaChallengeGuard } from './guards/mfa-challenge.guard';
 import { MfaSetupGuard } from './guards/mfa-setup.guard';
-import { AdminLoginDto, loginSchema } from './dto/login.schema';
+import { AdminLoginDto, loginSchema, FirstPasswordDto, firstPasswordSchema } from './dto/login.schema';
 import { AdminVerifyMfaDto, verifyMfaSchema } from './dto/verify-mfa.schema';
 import { AdminEnableMfaDto, enableMfaSchema } from './dto/enable-mfa.schema';
 import { AdminRefreshDto, refreshSchema } from './dto/refresh.schema';
@@ -45,6 +45,15 @@ export class AuthController {
   @ApiOkResponse({ type: AdminLoginResponseDto })
   login(@Body(new ZodValidationPipe(loginSchema)) body: AdminLoginDto, @Req() request: Request) {
     return this.authService.login(body.email, body.password, requestMeta(request));
+  }
+
+  @Post('first-password')
+  @UseGuards(LoginRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Troca a senha inicial antes de liberar o próximo passo do login' })
+  @ApiOkResponse({ type: AdminLoginResponseDto })
+  firstPassword(@Body(new ZodValidationPipe(firstPasswordSchema)) body: FirstPasswordDto, @Req() request: Request) {
+    return this.authService.changeInitialPassword(body, requestMeta(request));
   }
 
   @Post('mfa/setup')

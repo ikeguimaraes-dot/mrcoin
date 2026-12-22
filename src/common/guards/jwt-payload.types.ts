@@ -10,6 +10,7 @@ export interface AdminJwtPayload {
 export interface MfaChallengeJwtPayload {
   sub: string;
   type: 'mfa_challenge';
+  passwordVersion: string;
 }
 
 export interface UserJwtPayload {
