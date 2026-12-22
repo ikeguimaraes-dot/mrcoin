@@ -201,6 +201,7 @@ model AdminUser {
   email          String          @unique
   passwordHash   String
   mustChangePassword Boolean     @default(false)
+  initialPasswordExpiresAt DateTime?
   role           AdminRole
   mfaEnabled     Boolean         @default(false)
   mfaSecret      String?

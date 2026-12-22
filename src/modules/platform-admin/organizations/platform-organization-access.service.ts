@@ -55,7 +55,10 @@ export class PlatformOrganizationAccessService {
       if (!admin) throw new NotFoundException();
       const updated = await tx.adminUser.updateMany({
         where: { id: adminId, organizationId, status: 'ACTIVE', mfaEnabled: false, lastLoginAt: null },
-        data: { passwordHash, mustChangePassword: true, mfaSecret: null },
+        data: {
+          passwordHash, mustChangePassword: true, mfaSecret: null,
+          initialPasswordExpiresAt: password === '123456' ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null,
+        },
       });
       if (updated.count !== 1) throw new ConflictException({
         code: 'ADMIN_ALREADY_ACTIVATED', message: 'Este administrador já ativou o acesso. A recuperação exige outro fluxo.',

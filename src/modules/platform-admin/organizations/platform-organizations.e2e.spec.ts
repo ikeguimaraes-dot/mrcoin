@@ -553,11 +553,11 @@ describe('Acessos administrativos da empresa', () => {
     const resetPath = `${path}/${created.id}/initial-password`;
     await request(server).post(`/platform/organizations/${other.id}/admin-users/${created.id}/initial-password`)
       .set('Authorization', `Bearer ${token}`).send({ password: 'InitialReset9317' }).expect(404);
-    await request(server).post(resetPath).set('Authorization', `Bearer ${token}`).send({ password: 'InitialReset9317' }).expect(201);
+    await request(server).post(resetPath).set('Authorization', `Bearer ${token}`).send({ password: '123456' }).expect(201);
     await request(server).post('/auth/first-password').send({ email, password: FIXTURE_PASSWORD, newPassword: 'NovaSenhaPessoal8621' }).expect(401);
-    await request(server).post('/auth/first-password').send({ email, password: 'InitialReset9317', newPassword: '123456' }).expect(400);
+    await request(server).post('/auth/first-password').send({ email, password: '123456', newPassword: '123456' }).expect(400);
     const change = await request(server).post('/auth/first-password')
-      .send({ email, password: 'InitialReset9317', newPassword: 'NovaSenhaPessoal8621' }).expect(200);
+      .send({ email, password: '123456', newPassword: 'NovaSenhaPessoal8621' }).expect(200);
     expect(change.body).toMatchObject({ status: 'MFA_SETUP_REQUIRED' });
     expect(change.body).not.toHaveProperty('accessToken');
     await request(server).post('/auth/mfa/setup').set('Authorization', `Bearer ${oldChallenge}`).expect(401);
@@ -566,7 +566,7 @@ describe('Acessos administrativos da empresa', () => {
     const code = await generate({ secret: setup.body.secret as string });
     await request(server).post('/auth/mfa/enable').set('Authorization', `Bearer ${challenge}`).send({ code }).expect(200);
     const after = await prisma.adminUser.findUniqueOrThrow({ where: { id: created.id } });
-    expect(after).toMatchObject({ mustChangePassword: false, mfaEnabled: true });
+    expect(after).toMatchObject({ mustChangePassword: false, initialPasswordExpiresAt: null, mfaEnabled: true });
     expect(await verifyPassword(after.passwordHash, 'NovaSenhaPessoal8621')).toBe(true);
     await request(server).post(resetPath).set('Authorization', `Bearer ${token}`).send({ password: 'AnotherReset9317' }).expect(409);
     const logs = await prisma.platformAdminAuditLog.findMany({

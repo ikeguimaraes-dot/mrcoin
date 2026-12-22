@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { AdminUser } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hashPassword, verifyPassword } from './password.util';
@@ -48,7 +48,10 @@ export class AuthService {
       throw new InvalidCredentialsException();
     }
 
-    if (admin.mustChangePassword) return { status: 'PASSWORD_CHANGE_REQUIRED' };
+    if (admin.mustChangePassword) {
+      this.assertInitialPasswordNotExpired(admin);
+      return { status: 'PASSWORD_CHANGE_REQUIRED' };
+    }
     return this.nextLoginStep(admin, meta);
   }
 
@@ -58,11 +61,15 @@ export class AuthService {
         !await verifyPassword(admin.passwordHash, input.password)) {
       throw new InvalidCredentialsException();
     }
+    this.assertInitialPasswordNotExpired(admin);
     const passwordHash = await hashPassword(input.newPassword);
     const updated = await this.prisma.$transaction(async tx => {
       const result = await tx.adminUser.updateMany({
-        where: { id: admin.id, passwordHash: admin.passwordHash, mustChangePassword: true, status: 'ACTIVE' },
-        data: { passwordHash, mustChangePassword: false, ...(admin.mfaEnabled ? {} : { mfaSecret: null }) },
+        where: {
+          id: admin.id, passwordHash: admin.passwordHash, mustChangePassword: true, status: 'ACTIVE',
+          OR: [{ initialPasswordExpiresAt: null }, { initialPasswordExpiresAt: { gt: new Date() } }],
+        },
+        data: { passwordHash, mustChangePassword: false, initialPasswordExpiresAt: null, ...(admin.mfaEnabled ? {} : { mfaSecret: null }) },
       });
       if (result.count !== 1) throw new InvalidCredentialsException();
       await tx.refreshToken.updateMany({ where: { adminUserId: admin.id, revokedAt: null }, data: { revokedAt: new Date() } });
@@ -72,6 +79,15 @@ export class AuthService {
       return tx.adminUser.findUniqueOrThrow({ where: { id: admin.id } });
     });
     return this.nextLoginStep(updated, meta);
+  }
+
+  private assertInitialPasswordNotExpired(admin: AdminUser) {
+    if (admin.initialPasswordExpiresAt && admin.initialPasswordExpiresAt <= new Date()) {
+      throw new ForbiddenException({
+        code: 'INITIAL_PASSWORD_EXPIRED',
+        message: 'A senha inicial expirou. Solicite uma nova ao responsável pela empresa.',
+      });
+    }
   }
 
   private async nextLoginStep(admin: AdminUser, meta: RequestMeta): Promise<LoginResult> {

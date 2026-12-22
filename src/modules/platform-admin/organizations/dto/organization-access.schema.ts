@@ -29,6 +29,6 @@ export const organizationAccessSchema = z.object({
 export class OrganizationAccessDto extends createZodDto(organizationAccessSchema) {}
 
 export const resetInitialAdminPasswordSchema = z.object({
-  password: acceptInviteSchema.shape.password.max(128),
+  password: z.union([z.literal("123456"), acceptInviteSchema.shape.password.max(128)]),
 });
 export class ResetInitialAdminPasswordDto extends createZodDto(resetInitialAdminPasswordSchema) {}

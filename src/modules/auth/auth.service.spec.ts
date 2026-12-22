@@ -77,6 +77,17 @@ describe('AuthService', () => {
     expect(auditLog).not.toBeNull();
   });
 
+  it('recusa uma senha inicial temporária expirada sem iniciar MFA ou trocar senha', async () => {
+    const { adminId, email } = await createAdminFixture('OWNER');
+    await prisma.adminUser.update({
+      where: { id: adminId },
+      data: { passwordHash: await hashPassword('123456'), mustChangePassword: true, initialPasswordExpiresAt: new Date(Date.now() - 1000) },
+    });
+    await expect(authService.login(email, '123456')).rejects.toMatchObject({ response: { code: 'INITIAL_PASSWORD_EXPIRED' } });
+    await expect(authService.changeInitialPassword({ email, password: '123456', newPassword: 'MinhaNovaSenha5721' })).rejects.toMatchObject({ response: { code: 'INITIAL_PASSWORD_EXPIRED' } });
+    expect(await prisma.adminUser.findUniqueOrThrow({ where: { id: adminId } })).toMatchObject({ mustChangePassword: true, mfaEnabled: false });
+  });
+
   it('login com e-mail inexistente lança InvalidCredentialsException', async () => {
     const unknownEmail = `nao-existe-${randomUUID()}@test.coins-api.dev`;
     await expect(authService.login(unknownEmail, 'qualquer-senha')).rejects.toBeInstanceOf(
