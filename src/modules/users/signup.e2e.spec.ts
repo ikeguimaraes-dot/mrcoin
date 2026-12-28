@@ -10,7 +10,6 @@ import { decryptCpf, encryptCpf, hashCpf } from '../../common/crypto/cpf-crypto.
 import { EMAIL_PORT, EmailPort, SendEmailParams } from '../../common/email/email.port';
 import { createRedisConnection } from '../../common/redis/redis-connection.factory';
 import { DEFAULT_COINS_PER_REAL_SCALED } from '../settings/settings.constants';
-import { PipouService } from '../pipou/pipou.service';
 import { SignupService } from './signup.service';
 
 interface RequestOtpResponseBody {
@@ -37,7 +36,6 @@ const VALID_PASSWORD = 'Xk9$mQ2vL7correto';
 const prisma = new PrismaService();
 const rateLimitRedis = createRedisConnection(process.env.REDIS_URL as string);
 const capturedEmails: SendEmailParams[] = [];
-const pipouContacts = new Map<string, { name: string; email: string }>();
 const fakeEmailPort: EmailPort = {
   send: (params) => {
     capturedEmails.push(params);
@@ -133,8 +131,6 @@ beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(EMAIL_PORT)
     .useValue(fakeEmailPort)
-    .overrideProvider(PipouService)
-    .useValue({ activationContact: (_cnpj: string, cpf: string) => Promise.resolve(pipouContacts.get(cpf) ?? null) })
     .compile();
   app = moduleRef.createNestApplication();
   await app.init();
@@ -211,52 +207,46 @@ describe('Fluxo completo de signup (claim)', () => {
 });
 
 describe('Primeiro acesso de funcionário', () => {
-  it('envia o código somente para o e-mail do Pipou e exige senha definitiva antes de liberar a carteira', async () => {
+  const path = '/users/signup/first-access/complete';
+  it('troca a senha uma vez, sem e-mail e sem alterar o saldo', async () => {
     const org = await createOrg();
     const { cpf, userId, walletId } = await createPendingClaim(org.id, { membershipType: 'EMPLOYEE', walletBalance: 200 });
-    const email = `pipou-${randomUUID()}@test.coins-api.dev`;
-    pipouContacts.set(cpf, { name: 'Colaborador Pipou', email });
-    const initial = { cpf, password: '123456' };
-    const first = await request(server).post('/users/signup/first-access').send(initial).expect(200);
-    expect(first.body).toHaveProperty('expiresAt');
-    expect(first.body).not.toHaveProperty('accessToken');
-    expect(first.body).not.toHaveProperty('email');
-    await request(server).post('/users/login').send(initial).expect(401);
-    await request(server).post('/users/signup').send({ cpf, name: 'Outro nome', email: 'wrong@example.invalid' }).expect(200);
-    expect(capturedEmails.at(-1)?.to).toBe(email);
-    const code = extractCode(email);
-    await request(server).post('/users/signup/verify').send({ cpf, code, password: '123456' }).expect(400);
-    expect(await prisma.user.findUniqueOrThrow({ where: { id: userId } })).toMatchObject({ status: 'PENDING_CLAIM', passwordHash: null });
-    const response = await request(server).post('/users/signup/verify').send({ cpf, code, password: VALID_PASSWORD }).expect(200);
-    expect(response.body.accessToken).toBeTruthy();
-    expect(await prisma.user.findUniqueOrThrow({ where: { id: userId } })).toMatchObject({ status: 'ACTIVE', email, name: 'Colaborador Pipou' });
+    const input = { cpf, initialPassword: '123456', password: VALID_PASSWORD };
+    const before = capturedEmails.length;
+    await request(server).post(path).send({ ...input, initialPassword: '999999' }).expect(400);
+    await request(server).post(path).send({ ...input, password: '123456' }).expect(400);
+    await request(server).post('/users/login').send({ cpf, password: '123456' }).expect(401);
+    await request(server).post('/users/signup').send({ cpf, name: 'Teste', email: 'test@example.org' }).expect(409);
+    const result = await request(server).post(path).send(input).expect(200);
+    expect((result.body as VerifyResponseBody).accessToken).toBeTruthy();
+    expect(capturedEmails).toHaveLength(before);
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: userId } })).toMatchObject({ status: 'ACTIVE' });
     expect(await prisma.wallet.findUniqueOrThrow({ where: { id: walletId } })).toMatchObject({ cachedBalance: 200 });
-    await request(server).post('/users/signup/first-access').send(initial).expect(404);
-    await request(server).post('/users/login').send(initial).expect(401);
+    await request(server).post(path).send({ ...input, password: 'OutraSenha123!' }).expect(404);
     await request(server).post('/users/login').send({ cpf, password: VALID_PASSWORD }).expect(200);
   });
 
-  it('recusa ativação e cadastro alternativo sem contato cadastrado no Pipou', async () => {
+  it('recusa cliente e funcionário desligado', async () => {
     const org = await createOrg();
-    const { cpf } = await createPendingClaim(org.id, { membershipType: 'EMPLOYEE' });
-    const before = capturedEmails.length;
-    await request(server).post('/users/signup/first-access').send({ cpf, password: '123456' }).expect(409);
-    await request(server).post('/users/signup').send({ cpf, name: 'Outro', email: 'wrong@example.invalid' }).expect(409);
-    expect(capturedEmails.length).toBe(before);
+    const client = await createPendingClaim(org.id);
+    const employee = await createPendingClaim(org.id, { membershipType: 'EMPLOYEE' });
+    await prisma.membership.update({ where: { id: employee.membershipId }, data: { departedAt: new Date() } });
+    for (const { cpf } of [client, employee]) {
+      await request(server).post(path).send({ cpf, initialPassword: '123456', password: VALID_PASSWORD }).expect(404);
+    }
   });
 });
 
 describe('Claim de conta PENDING_CLAIM (criada por distribuição, sem contato verificado)', () => {
-  it('reivindica com o e-mail do Pipou, promove pra ACTIVE e preserva Membership/Wallet/saldo já creditado', async () => {
+  it('reivindica como cliente, promove pra ACTIVE e preserva Membership/Wallet/saldo já creditado', async () => {
     const org = await createOrg();
     const { cpf, userId, membershipId, walletId } = await createPendingClaim(org.id, {
-      membershipType: 'EMPLOYEE',
+      membershipType: 'CUSTOMER',
       externalRef: 'EMP-1',
       walletBalance: 300,
     });
 
     const claimEmail = `claim-${randomUUID()}@test.coins-api.dev`;
-    pipouContacts.set(cpf, { name: "Colaborador Pipou", email: claimEmail });
     const emailsBefore = capturedEmails.length;
 
     await request(server)
@@ -282,7 +272,7 @@ describe('Claim de conta PENDING_CLAIM (criada por distribuição, sem contato v
     const membershipsAfter = await prisma.membership.findMany({ where: { userId, organizationId: org.id } });
     expect(membershipsAfter).toHaveLength(1);
     expect(membershipsAfter[0]?.id).toBe(membershipId);
-    expect(membershipsAfter[0]?.type).toBe('EMPLOYEE');
+    expect(membershipsAfter[0]?.type).toBe('CUSTOMER');
 
     const walletAfter = await prisma.wallet.findUniqueOrThrow({ where: { id: walletId } });
     expect(walletAfter.cachedBalance).toBe(300);
@@ -297,10 +287,9 @@ describe('Claim de conta PENDING_CLAIM (criada por distribuição, sem contato v
 
   it('reivindica sem nenhuma organização no body — a pessoa só prova o CPF', async () => {
     const org = await createOrg();
-    const { cpf, userId } = await createPendingClaim(org.id, { membershipType: 'EMPLOYEE', walletBalance: 50 });
+    const { cpf, userId } = await createPendingClaim(org.id, { membershipType: 'CUSTOMER', walletBalance: 50 });
 
     const claimEmail = `claim-no-org-${randomUUID()}@test.coins-api.dev`;
-    pipouContacts.set(cpf, { name: "Colaborador Pipou", email: claimEmail });
 
     await request(server)
       .post('/users/signup')
@@ -329,7 +318,7 @@ describe('Claim de conta PENDING_CLAIM (criada por distribuição, sem contato v
     createdUserIds.push(pendingUser.id);
 
     const membershipA = await prisma.membership.create({
-      data: { userId: pendingUser.id, organizationId: orgA.id, type: 'EMPLOYEE' },
+      data: { userId: pendingUser.id, organizationId: orgA.id, type: 'CUSTOMER' },
     });
     const walletA = await prisma.wallet.create({ data: { membershipId: membershipA.id, cachedBalance: 100 } });
 
@@ -339,7 +328,6 @@ describe('Claim de conta PENDING_CLAIM (criada por distribuição, sem contato v
     const walletB = await prisma.wallet.create({ data: { membershipId: membershipB.id, cachedBalance: 200 } });
 
     const claimEmail = `claim-multi-org-${randomUUID()}@test.coins-api.dev`;
-    pipouContacts.set(cpf, { name: "Colaborador Pipou", email: claimEmail });
 
     await request(server)
       .post('/users/signup')
@@ -388,14 +376,13 @@ describe('Claim de conta PENDING_CLAIM (criada por distribuição, sem contato v
     // verdade (não é um no-op como no teste de sucesso acima), o que deixa espaço pra
     // simular a falha exatamente na 2ª chamada.
     const membershipA = await prisma.membership.create({
-      data: { userId: pendingUser.id, organizationId: orgA.id, type: 'EMPLOYEE' },
+      data: { userId: pendingUser.id, organizationId: orgA.id, type: 'CUSTOMER' },
     });
     const membershipB = await prisma.membership.create({
       data: { userId: pendingUser.id, organizationId: orgB.id, type: 'CUSTOMER' },
     });
 
     const claimEmail = `claim-rollback-${randomUUID()}@test.coins-api.dev`;
-    pipouContacts.set(cpf, { name: "Colaborador Pipou", email: claimEmail });
 
     await request(server)
       .post('/users/signup')

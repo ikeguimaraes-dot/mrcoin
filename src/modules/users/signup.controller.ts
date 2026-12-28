@@ -4,8 +4,8 @@ import { Request } from 'express';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { SignupRateLimitGuard } from '../../common/guards/signup-rate-limit.guard';
 import { SignupService } from './signup.service';
-import { FirstAccessDto, firstAccessSchema, RequestSignupDto, requestSignupSchema } from './dto/request-signup.schema';
-import { VerifySignupDto, verifySignupSchema } from './dto/verify-signup.schema';
+import { RequestSignupDto, requestSignupSchema } from './dto/request-signup.schema';
+import { EmployeeActivationDto, employeeActivationSchema, VerifySignupDto, verifySignupSchema } from './dto/verify-signup.schema';
 import { RequestOtpResponseDto, UserTokenPairResponseDto } from './dto/otp-response.schema';
 import { RequestMeta } from './user-token.service';
 
@@ -27,13 +27,13 @@ export class SignupController {
     return this.signupService.requestOtp(body);
   }
 
-  @Post('first-access')
+  @Post('first-access/complete')
   @UseGuards(SignupRateLimitGuard)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Inicia ativação pelo CPF e envia código ao e-mail cadastrado no Pipou' })
-  @ApiOkResponse({ type: RequestOtpResponseDto })
-  firstAccess(@Body(new ZodValidationPipe(firstAccessSchema)) body: FirstAccessDto) {
-    return this.signupService.requestFirstAccess(body.cpf);
+  @ApiOperation({ summary: 'Ativa funcionário pendente após definir sua senha pessoal' })
+  @ApiOkResponse({ type: UserTokenPairResponseDto })
+  activate(@Body(new ZodValidationPipe(employeeActivationSchema)) body: EmployeeActivationDto, @Req() req: Request) {
+    return this.signupService.activateEmployee(body, requestMeta(req));
   }
 
   @Post('verify')
