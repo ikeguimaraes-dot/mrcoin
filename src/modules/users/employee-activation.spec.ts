@@ -11,6 +11,8 @@ const input = { cpf, initialPassword: '123456' as const, password: 'MinhaSenhaFo
 
 it('exige senha inicial e senha pessoal válida', () => {
   expect(employeeActivationSchema.safeParse(input).success).toBe(true);
+  const missing = employeeActivationSchema.safeParse({});
+  expect(JSON.stringify(missing)).not.toContain(input.initialPassword);
   for (const change of [{ initialPassword: '999999' }, { password: '123456' }, { password: cpf }, { password: '12345678' }]) {
     expect(employeeActivationSchema.safeParse({ ...input, ...change }).success).toBe(false);
   }

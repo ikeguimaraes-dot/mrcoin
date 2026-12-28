@@ -25,7 +25,7 @@ export const verifySignupSchema = credentials.extend({
 }).superRefine(validatePassword);
 
 export const employeeActivationSchema = credentials.extend({
-  initialPassword: z.literal('123456'),
+  initialPassword: z.string().refine(value => value === '123456', 'Senha inicial inválida.'),
 }).superRefine(validatePassword);
 export class EmployeeActivationDto extends createZodDto(employeeActivationSchema) {}
 
