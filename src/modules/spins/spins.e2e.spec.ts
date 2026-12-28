@@ -10,7 +10,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { encryptCpf, hashCpf } from '../../common/crypto/cpf-crypto.util';
 import { hashPassword } from '../auth/password.util';
 import { DEFAULT_COINS_PER_REAL_SCALED } from '../settings/settings.constants';
-import { SPIN_SECTORS } from './spins.constants';
+import { SPIN_RESERVED_AMOUNT, SPIN_SECTORS } from './spins.constants';
 
 interface SpinsAvailableResponseBody {
   availableSpins: number;
@@ -114,7 +114,7 @@ async function createSpinGrantFixture(
   });
 }
 
-/** Cria um Spin PENDING já "reservado" — decrementa o lote em 1.000 igual a concessão de
+/** Cria um Spin PENDING já "reservado" — decrementa o lote pelo prêmio máximo igual a concessão de
  * verdade faria, pra manter o invariante (reserva == decremento real) consistente nos testes
  * que manipulam Spin diretamente via Prisma. */
 async function createReservedSpin(params: {
@@ -124,13 +124,14 @@ async function createReservedSpin(params: {
   expiresAt?: Date;
 }): Promise<Spin> {
   const grant = await createSpinGrantFixture(params.organizationId, params.membershipId, 1);
-  await prisma.coinBatch.update({ where: { id: params.batch.id }, data: { remainingCoins: { decrement: 1000 } } });
+  await prisma.coinBatch.update({ where: { id: params.batch.id }, data: { remainingCoins: { decrement: SPIN_RESERVED_AMOUNT } } });
   return prisma.spin.create({
     data: {
       spinGrantId: grant.id,
       organizationId: params.organizationId,
       membershipId: params.membershipId,
       reservedBatchId: params.batch.id,
+      reservedAmount: SPIN_RESERVED_AMOUNT,
       expiresAt: params.expiresAt ?? params.batch.expiresAt,
     },
   });
@@ -193,7 +194,7 @@ describe('GET /spins', () => {
     expect(expiredAfter.status).toBe('EXPIRED');
 
     const batchAfter = await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(batchAfter.remainingCoins).toBe(batchBefore.remainingCoins + 1000);
+    expect(batchAfter.remainingCoins).toBe(batchBefore.remainingCoins + SPIN_RESERVED_AMOUNT);
   });
 
   it('devolve sectors mesmo com availableSpins zerado — o app desenha a roleta independente de ter giro', async () => {
@@ -245,7 +246,7 @@ describe('POST /spins/redeem', () => {
       expect(body.coinsAwarded).toBe(SPIN_SECTORS[body.sectorIndex]);
 
       const batchAfter = await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } });
-      expect(batchAfter.remainingCoins).toBe(batchBefore.remainingCoins + (1000 - body.coinsAwarded));
+      expect(batchAfter.remainingCoins).toBe(batchBefore.remainingCoins + (SPIN_RESERVED_AMOUNT - body.coinsAwarded));
     }
 
     const wallet = await prisma.wallet.findUniqueOrThrow({ where: { id: member.walletId } });
@@ -292,7 +293,7 @@ describe('POST /spins/redeem', () => {
     expect((res.body as ErrorResponseBody).code).toBe('NO_SPIN_AVAILABLE');
 
     const batchAfter = await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(batchAfter.remainingCoins).toBe(batchBefore.remainingCoins + 1000);
+    expect(batchAfter.remainingCoins).toBe(batchBefore.remainingCoins + SPIN_RESERVED_AMOUNT);
   });
 
   it('replay por Idempotency-Key devolve o mesmo resultado, sem consumir 2º giro nem creditar 2x', async () => {

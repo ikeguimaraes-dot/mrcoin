@@ -127,7 +127,7 @@ afterAll(async () => {
 });
 
 describe('POST /admin/spins', () => {
-  it('concede giros pra CPF novo — cria User/Membership/Wallet e reserva 1.000/giro do lote', async () => {
+  it('concede giros pra CPF novo — cria User/Membership/Wallet e reserva 400/giro do lote', async () => {
     const owner = await createAdmin('OWNER');
     const token = await tokenFor(owner);
     const batch = await createPaidBatch(owner.organizationId, 5000, 90);
@@ -150,11 +150,11 @@ describe('POST /admin/spins', () => {
 
     const spins = await prisma.spin.findMany({ where: { spinGrantId: body.id } });
     expect(spins).toHaveLength(3);
-    expect(spins.every((s) => s.reservedBatchId === batch.id)).toBe(true);
+    expect(spins.every((s) => s.reservedBatchId === batch.id && s.reservedAmount === 400)).toBe(true);
     expect(spins.every((s) => s.status === 'PENDING')).toBe(true);
 
     const drainedBatch = await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(drainedBatch.remainingCoins).toBe(5000 - 3 * 1000);
+    expect(drainedBatch.remainingCoins).toBe(5000 - 3 * 400);
   });
 
   it('concede giros pra CPF já existente na organização', async () => {
@@ -188,8 +188,8 @@ describe('POST /admin/spins', () => {
   it('estoque insuficiente rejeita a concessão inteira — nenhum Spin fica órfão', async () => {
     const owner = await createAdmin('OWNER');
     const token = await tokenFor(owner);
-    // Só um lote com 2.500 — dá pra 2 giros (2.000), não pra 3 (3.000).
-    await createPaidBatch(owner.organizationId, 2500, 90);
+    // Só um lote com 1.000 — dá pra 2 giros (800), não pra 3 (1.200).
+    await createPaidBatch(owner.organizationId, 1000, 90);
 
     const cpf = randomCpf();
     const res = await request(server)
@@ -210,9 +210,9 @@ describe('POST /admin/spins', () => {
   it('duas concessões concorrentes que juntas excedem o estoque — a 2ª rejeita (prova da reserva real)', async () => {
     const owner = await createAdmin('OWNER');
     const token = await tokenFor(owner);
-    // Só 1.500 disponíveis — dá pra exatamente UMA concessão de 1 giro (reserva 1.000), a
-    // segunda não encontra lote com 1.000+ sobrando.
-    await createPaidBatch(owner.organizationId, 1500, 90);
+    // Só 600 disponíveis — dá pra exatamente UMA concessão de 1 giro (reserva 400), a
+    // segunda não encontra lote com 400+ sobrando.
+    await createPaidBatch(owner.organizationId, 600, 90);
 
     const cpf1 = randomCpf();
     const cpf2 = randomCpf();
@@ -265,7 +265,7 @@ describe('POST /admin/spins', () => {
     expect(spins).toHaveLength(2);
 
     const batchAfter = await prisma.coinBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(batchAfter.remainingCoins).toBe(5000 - 2 * 1000);
+    expect(batchAfter.remainingCoins).toBe(5000 - 2 * 400);
   });
 
   it('isolamento por organização — token de uma org não concede giros contra o lote de outra', async () => {

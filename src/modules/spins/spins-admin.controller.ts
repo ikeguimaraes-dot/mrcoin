@@ -21,7 +21,7 @@ export class SpinsAdminController {
   @AdminAuth(AdminRole.OWNER, AdminRole.MANAGER)
   @AuditAction('SPIN_GRANTED')
   @ApiHeader({ name: 'Idempotency-Key', required: true })
-  @ApiOperation({ summary: 'Concede giros de roleta pra um CPF — reserva o pior caso (1.000 coins/giro) do estoque (OWNER/MANAGER)' })
+  @ApiOperation({ summary: 'Concede giros de roleta pra um CPF — reserva o pior caso (400 coins/giro) do estoque (OWNER/MANAGER)' })
   @ApiCreatedResponse({ type: GrantSpinsResponseDto })
   grant(
     @TenantOrganizationId() organizationId: string,

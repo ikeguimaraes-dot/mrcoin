@@ -238,7 +238,7 @@ describe('Preparação App Store', () => {
       .expect(201);
     expect(
       (await prisma.coinBatch.findUniqueOrThrow({ where: { id: reservedBatchId } })).remainingCoins,
-    ).toBe(0);
+    ).toBe(600);
     const pair = await app.get(UserTokenService).issueTokenPair(fixture.user.id);
     await prisma.device.create({
       data: { userId: fixture.user.id, fingerprint: randomUUID(), pushToken: 'test' },

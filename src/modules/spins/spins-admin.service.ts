@@ -36,7 +36,7 @@ type ExistingSpinGrant = Prisma.SpinGrantGetPayload<{
 
 /**
  * Concessão de giros de roleta — mesmo padrão de auth/idempotência de DistributionsService,
- * mas em vez de creditar um valor decidido pelo admin, RESERVA estoque pro pior caso (1.000
+ * mas em vez de creditar um valor decidido pelo admin, RESERVA estoque pro pior caso (400
  * coins por giro) e deixa o valor de verdade pra ser sorteado em SpinsService.redeem(). A
  * reserva (decremento real de CoinBatch.remainingCoins, com o mesmo guard otimista da
  * distribuição) é o que garante que todo giro concedido pode ser resgatado depois — só uma
@@ -110,7 +110,7 @@ export class SpinsAdminService {
    * expiresAt) com espaço pra mais um bloco de SPIN_RESERVED_AMOUNT — um único lote pode
    * financiar vários giros da mesma concessão se tiver espaço. Lança
    * InsufficientCoinStockException se não der pra completar as `quantity` reservas com lotes
-   * de 1.000+ sozinhos (ver plano — decisão de não fracionar a reserva de um giro entre
+   * de 400+ sozinhos (ver plano — decisão de não fracionar a reserva de um giro entre
    * lotes). Puro dry-run: não escreve nada, só simula em memória sobre o snapshot lido aqui —
    * a garantia de verdade vem do guard otimista em executeSpinReservations. */
   private async planSpinReservationsOrThrow(
@@ -175,6 +175,7 @@ export class SpinsAdminService {
           organizationId,
           membershipId,
           reservedBatchId: step.batchId,
+          reservedAmount: SPIN_RESERVED_AMOUNT,
           expiresAt: step.batchExpiresAt,
         },
       });

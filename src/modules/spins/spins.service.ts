@@ -6,7 +6,7 @@ import { WalletsService } from '../wallets/wallets.service';
 import { IdempotencyConflictException } from '../distributions/exceptions/idempotency-conflict.exception';
 import { NoSpinAvailableException } from './exceptions/no-spin-available.exception';
 import { drawSector } from './sector-draw.util';
-import { SPIN_RESERVED_AMOUNT, SPIN_SECTORS } from './spins.constants';
+import { SPIN_SECTORS } from './spins.constants';
 import { assertMembershipCanEarn } from '../members/membership-earning.util';
 import { releasePendingSpin } from './release-pending-spin.util';
 
@@ -23,7 +23,7 @@ export interface SpinsAvailableResult {
 /**
  * Consulta e resgate de giros. A reserva de estoque já aconteceu na concessão
  * (SpinsAdminService) — aqui só decide QUAL setor sai (crypto.randomInt, nunca Math.random) e
- * credita o valor sorteado, devolvendo a sobra (SPIN_RESERVED_AMOUNT − sorteado) pro lote que
+ * credita o valor sorteado, devolvendo a sobra (candidate.reservedAmount − sorteado) pro lote que
  * financiou a reserva. Expiração é preguiçosa (mesmo padrão do OTP nesta base): giros vencidos
  * só são marcados EXPIRED (com liberação da reserva) quando alguém consulta ou tenta resgatar.
  */
@@ -136,7 +136,7 @@ export class SpinsService {
         return false;
       }
 
-      const remainder = SPIN_RESERVED_AMOUNT - coinsAwarded;
+      const remainder = candidate.reservedAmount - coinsAwarded;
       if (remainder > 0) {
         await tx.coinBatch.update({
           where: { id: candidate.reservedBatchId },

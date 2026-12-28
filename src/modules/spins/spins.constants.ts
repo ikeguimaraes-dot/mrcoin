@@ -1,6 +1,6 @@
 /** 8 setores fixos, iguais pra toda organização — a ordem é o contrato com o app (índice =
  * posição física na roleta), nunca reordenar sem coordenar com o client. */
-export const SPIN_SECTORS = [50, 50, 50, 150, 150, 150, 500, 1000] as const;
+export const SPIN_SECTORS = [400, 300, 150, 100, 100, 50, 50, 50] as const;
 
 /** Pior caso possível num giro — quanto cada Spin reserva de CoinBatch.remainingCoins no
  * momento da concessão (ver plano da feature "roleta de prêmios"). */

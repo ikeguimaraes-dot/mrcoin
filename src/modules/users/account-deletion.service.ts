@@ -177,7 +177,7 @@ export class AccountDeletionService {
       });
       const pendingSpins = await tx.spin.findMany({
         where: { membershipId: { in: membershipIds }, status: 'PENDING' },
-        select: { id: true, reservedBatchId: true },
+        select: { id: true, reservedBatchId: true, reservedAmount: true },
       });
       for (const spin of pendingSpins) await releasePendingSpin(tx, spin);
       await tx.courseCompletion.deleteMany({ where: { membershipId: { in: membershipIds } } });
