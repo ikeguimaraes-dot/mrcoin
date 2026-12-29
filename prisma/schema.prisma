@@ -166,6 +166,7 @@ enum UserStatus {
 /// Empresa cliente da plataforma. Compra lotes de coins e distribui para
 /// clientes ou funcionários. Fronteira do isolamento multi-tenant.
 model Organization {
+  goldOperations  GoldOperation[]
   id              String             @id @default(cuid())
   name            String
   cnpj            String             @unique
@@ -194,21 +195,21 @@ model Organization {
 /// Usuário do painel administrativo (coins-admin) de uma organização.
 /// Hierarquia de papéis: OWNER > MANAGER > OPERATOR > VIEWER.
 model AdminUser {
-  id             String          @id @default(cuid())
-  organizationId String
-  organization   Organization    @relation(fields: [organizationId], references: [id])
-  name           String
-  email          String          @unique
-  passwordHash   String
-  mustChangePassword Boolean     @default(false)
+  id                       String          @id @default(cuid())
+  organizationId           String
+  organization             Organization    @relation(fields: [organizationId], references: [id])
+  name                     String
+  email                    String          @unique
+  passwordHash             String
+  mustChangePassword       Boolean         @default(false)
   initialPasswordExpiresAt DateTime?
-  role           AdminRole
-  mfaEnabled     Boolean         @default(false)
-  mfaSecret      String?
-  status         AdminUserStatus @default(ACTIVE)
-  lastLoginAt    DateTime?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+  role                     AdminRole
+  mfaEnabled               Boolean         @default(false)
+  mfaSecret                String?
+  status                   AdminUserStatus @default(ACTIVE)
+  lastLoginAt              DateTime?
+  createdAt                DateTime        @default(now())
+  updatedAt                DateTime        @updatedAt
 
   distributions Distribution[]
   auditLogs     AuditLog[]
@@ -282,14 +283,15 @@ model PlatformAdminAuditLog {
 /// pertence diretamente a uma organização — o vínculo é via Membership,
 /// já que a mesma pessoa pode participar de várias empresas.
 model User {
-  id                   String     @id @default(cuid())
+  goldProfile          GoldProfile?
+  id                   String       @id @default(cuid())
   cpfEncrypted         String
-  cpfHash              String     @unique
+  cpfHash              String       @unique
   name                 String
   phone                String?
   email                String?
-  status               UserStatus @default(ACTIVE)
-  notificationsEnabled Boolean    @default(true)
+  status               UserStatus   @default(ACTIVE)
+  notificationsEnabled Boolean      @default(true)
   /// Hash argon2id (hashPassword/verifyPassword, mesma função de senha) do PIN de 4-6
   /// dígitos exigido em POST /redemptions. Nulo = usuário ainda não configurou (ver
   /// hasTransactionPin em GET /users/me).
@@ -300,28 +302,28 @@ model User {
   /// reescrito por POST /users/password/recovery/confirm, sempre incondicional (sem branch
   /// de "primeira vez" — CPF sem senha e senha errada precisam ser indistinguíveis no login).
   passwordHash         String?
-  createdAt            DateTime   @default(now())
-  updatedAt            DateTime   @updatedAt
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
 
-  memberships   Membership[]
-  devices       Device[]
-  refreshTokens UserRefreshToken[]
+  memberships            Membership[]
+  devices                Device[]
+  refreshTokens          UserRefreshToken[]
   accountDeletionRequest AccountDeletionRequest?
 }
 
 /// Pedido confirmado pelo titular. Conclusão exige revisão dos registros de operações
 /// que precisam ser conservados, com justificativa comunicada ao titular.
 model AccountDeletionRequest {
-  id                   String   @id @default(cuid())
-  userId               String   @unique
-  user                 User     @relation(fields: [userId], references: [id])
-  requestedAt          DateTime @default(now())
-  deadlineAt           DateTime
-  completedAt          DateTime?
-  completedById        String?
-  retentionReason      String?
-  notificationEmail    String?
-  notificationSentAt   DateTime?
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  user               User      @relation(fields: [userId], references: [id])
+  requestedAt        DateTime  @default(now())
+  deadlineAt         DateTime
+  completedAt        DateTime?
+  completedById      String?
+  retentionReason    String?
+  notificationEmail  String?
+  notificationSentAt DateTime?
 
   @@index([completedAt, deadlineAt])
 }
@@ -364,19 +366,21 @@ model Device {
 /// Vínculo entre um User e uma Organization. Cada Membership tem sua
 /// própria Wallet — coins de organizações diferentes nunca se misturam.
 model Membership {
-  rankingConsent Boolean @default(false)
-  id             String           @id @default(cuid())
-  userId         String
-  user           User             @relation(fields: [userId], references: [id])
-  organizationId String
-  organization   Organization     @relation(fields: [organizationId], references: [id])
-  type           MembershipType
-  externalRef    String?
-  status         MembershipStatus @default(ACTIVE)
+  goldCredits     GoldCredit[]
+  goldWithdrawals GoldWithdrawal[]
+  rankingConsent  Boolean          @default(false)
+  id              String           @id @default(cuid())
+  userId          String
+  user            User             @relation(fields: [userId], references: [id])
+  organizationId  String
+  organization    Organization     @relation(fields: [organizationId], references: [id])
+  type            MembershipType
+  externalRef     String?
+  status          MembershipStatus @default(ACTIVE)
   /// Desligamento comercial: preserva gasto do saldo; INACTIVE continua sendo bloqueio.
-  departedAt     DateTime?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  departedAt      DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
 
   wallet            Wallet?
   distributionItems DistributionItem[]
@@ -497,6 +501,7 @@ model LedgerEntry {
 /// preenchem (ausência = "pago pelo fluxo antigo", não dado faltando). Sem carimbo de tempo
 /// dedicado pra aprovação/rejeição — `updatedAt` já serve (o status só muda uma vez).
 model CoinBatch {
+  goldSources               GoldSource[]
   id                        String       @id @default(cuid())
   organizationId            String
   organization              Organization @relation(fields: [organizationId], references: [id])
@@ -1088,4 +1093,85 @@ model RefreshToken {
 
   @@index([adminUserId])
   @@index([family])
+}
+
+enum GoldKind {
+  CONVERT
+  DISTRIBUTE
+  WITHDRAW
+}
+
+enum GoldStatus {
+  PENDING
+  REVIEW
+  PAID
+  REJECTED
+}
+
+model GoldProfile {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id])
+  encrypted String
+  version   String   @default(cuid())
+  updatedAt DateTime @updatedAt
+}
+
+model GoldOperation {
+  id             String          @id @default(cuid())
+  organizationId String
+  organization   Organization    @relation(fields: [organizationId], references: [id])
+  actorId        String
+  requestKey     String
+  intent         String
+  kind           GoldKind
+  quantity       Int
+  centsPerGold   Int
+  coinsPerGold   Int
+  createdAt      DateTime        @default(now())
+  sources        GoldSource[]
+  credits        GoldCredit[]
+  withdrawal     GoldWithdrawal?
+
+  @@unique([organizationId, actorId, requestKey])
+  @@index([organizationId, kind, createdAt])
+}
+
+model GoldSource {
+  operationId String
+  operation   GoldOperation @relation(fields: [operationId], references: [id])
+  batchId     String
+  batch       CoinBatch     @relation(fields: [batchId], references: [id])
+  coins       Int
+
+  @@id([operationId, batchId])
+}
+
+model GoldCredit {
+  operationId  String
+  operation    GoldOperation @relation(fields: [operationId], references: [id])
+  membershipId String
+  membership   Membership    @relation(fields: [membershipId], references: [id])
+  quantity     Int
+
+  @@id([operationId, membershipId])
+  @@index([membershipId])
+}
+
+model GoldWithdrawal {
+  operationId  String        @id
+  operation    GoldOperation @relation(fields: [operationId], references: [id])
+  membershipId String
+  membership   Membership    @relation(fields: [membershipId], references: [id])
+  encrypted    String?
+  quantity     Int
+  cents        Int
+  status       GoldStatus    @default(PENDING)
+  reviewerId   String?
+  receipt      String?       @unique
+  reason       String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([membershipId, status])
+  @@index([status, createdAt])
 }

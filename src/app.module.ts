@@ -1,3 +1,4 @@
+import { GoldModule } from './modules/gold/gold.module';
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
@@ -93,6 +94,7 @@ import { OrganizationValuesModule } from './modules/organization-values/organiza
     OffersModule,
     RedemptionsModule,
     SpinsModule,
+    GoldModule,
     CoursesModule,
     OrganizationValuesModule,
   ],
