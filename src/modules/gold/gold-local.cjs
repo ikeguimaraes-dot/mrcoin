@@ -5,7 +5,7 @@ const url = new URL(process.env.DATABASE_URL);
 assert.match(url.searchParams.get('host'), /^\/private\/tmp\/gold-local\.[A-Za-z0-9]+$/);
 assert.equal(url.port, '56572');
 Object.assign(process.env, { CPF_ENCRYPTION_KEY: randomBytes(32).toString('hex') });
-const { GoldService, profileInput, decisionInput } = require('./gold.service');
+const { GoldService, profileInput } = require('./gold.service');
 const { encryptCpf } = require('../../common/crypto/cpf-crypto.util');
 const db = new (require('@prisma/client').PrismaClient)();
 const gold = new GoldService(db, { verifyPin: async (_, pin) => assert.equal(pin, '111111') });
@@ -94,43 +94,45 @@ const gold = new GoldService(db, { verifyPin: async (_, pin) => assert.equal(pin
       a.userId,
       profileInput.parse({
         organizationId: o,
+        shareWithEmployer: true,
         name: 'Nome Teste',
         phone,
         pix: { type: 'PHONE' },
         transactionPin: '111111',
       }),
     );
-  let p = await save('11999999999');
-  const request = (quantity, k = randomUUID()) =>
-    gold.request(a.userId, k, {
-      quantity,
+  const credit = (await gold.wallet(a.userId, o)).history[0];
+  assert.equal(credit.cents, 4000);
+  const ref = { operationId: credit.operationId, membershipId: a.id };
+  await assert.rejects(gold.details(o, actor, ref));
+  assert.equal(
+    profileInput.safeParse({
       organizationId: o,
-      version: p.version,
+      name: 'Nome Teste',
+      phone: '11999999999',
+      pix: { type: 'PHONE' },
       transactionPin: '111111',
-      centsPerGold: 100,
-    });
-  await assert.rejects(request(41));
-  const reqKey = randomUUID();
-  const [w, w2] = await Promise.all([request(25, reqKey), request(25, reqKey)]);
-  assert.equal(w.id, w2.id);
-  assert.equal((await gold.wallet(a.userId, o)).history[0].cents, 2500);
-  await assert.rejects(request(10));
-  const wallet = () => gold.wallet(a.userId, o);
-  assert.equal((await wallet()).gold, 15);
-  const operator = async () =>
-    (
-      await db.platformAdmin.create({
-        data: {
-          name: 'Teste',
-          email: randomUUID() + '@example.com',
-          passwordHash: 'test',
-          mfaEnabled: true,
-        },
-      })
-    ).id;
-  const admin = await operator(),
-    second = await operator();
-  await assert.rejects(gold.queue(actor));
+    }).success,
+    false,
+  );
+  const first = await save('11999999999');
+  assert.equal((await gold.details(o, actor, ref)).value, '+5511999999999');
+  assert.equal('cpf' in (await gold.details(o, actor, ref)), false);
+  const otherLink = await db.membership.create({
+    data: { userId: a.userId, organizationId: other, type: 'EMPLOYEE' },
+  });
+  assert.equal((await gold.wallet(a.userId, other)).profile, null);
+  await assert.rejects(gold.details(o, actor, { ...ref, membershipId: otherLink.id }));
+  await assert.rejects(gold.details(other, actor, ref));
+  await gold.remove(a.userId, { organizationId: o, transactionPin: '111111' });
+  await assert.rejects(gold.details(o, actor, ref));
+  const latest = await save('11988888888');
+  const pay = (version) => gold.paid(o, actor, { ...ref, version, confirmed: true });
+  await assert.rejects(pay(first.version));
+  const parallel = await Promise.allSettled([pay(latest.version), pay(latest.version)]);
+  assert.equal(parallel.filter((v) => v.status === 'fulfilled').length, 1);
+  await assert.rejects(gold.details(o, actor, ref));
+  assert.ok((await gold.wallet(a.userId, o)).history[0].paidAt);
   // Exercise HTTP authorization and input validation using local-only session keys.
   const { Test } = require('@nestjs/testing');
   const { JwtModule, JwtService } = require('@nestjs/jwt');
@@ -138,10 +140,7 @@ const gold = new GoldService(db, { verifyPin: async (_, pin) => assert.equal(pin
   const { PrismaModule } = require('../../prisma/prisma.module');
   const { GoldModule } = require('./gold.module');
   const { UsersModule } = require('../users/users.module');
-  const { PlatformAdminModule } = require('../platform-admin/platform-admin.module');
   const { TransactionPinService } = require('../users/transaction-pin.service');
-  const { PLATFORM_JWT_SERVICE } = require('../platform-admin/platform-jwt.token');
-  const platformJwt = new JwtService({ secret: randomBytes(32) });
   class LocalUsers {}
   Module({
     providers: [
@@ -156,11 +155,6 @@ const gold = new GoldService(db, { verifyPin: async (_, pin) => assert.equal(pin
     ],
     exports: [TransactionPinService],
   })(LocalUsers);
-  class LocalPlatform {}
-  Module({
-    providers: [{ provide: PLATFORM_JWT_SERVICE, useValue: platformJwt }],
-    exports: [PLATFORM_JWT_SERVICE],
-  })(LocalPlatform);
   const testing = await Test.createTestingModule({
     imports: [
       PrismaModule,
@@ -170,8 +164,6 @@ const gold = new GoldService(db, { verifyPin: async (_, pin) => assert.equal(pin
   })
     .overrideModule(UsersModule)
     .useModule(LocalUsers)
-    .overrideModule(PlatformAdminModule)
-    .useModule(LocalPlatform)
     .compile();
   const app = testing.createNestApplication();
   try {
@@ -185,46 +177,31 @@ const gold = new GoldService(db, { verifyPin: async (_, pin) => assert.equal(pin
     await http.get('/admin/gold').expect(401);
     await http.get('/admin/gold').set('Authorization', viewer).expect(403);
     await http.get('/admin/gold').set('Authorization', manager).expect(200);
-    await http.get('/platform/gold').set('Authorization', manager).expect(401);
+    await http.get('/platform/gold').expect(404);
+    await http.post('/gold/withdrawals').set('Authorization', user).send({}).expect(404);
+    await http.post('/gold/profile').set('Authorization', user).send({}).expect(404);
+    await http.post('/admin/gold/recipient').set('Authorization', viewer).send(ref).expect(403);
     await http
-      .get('/platform/gold')
-      .set('Authorization', 'Bearer ' + platformJwt.sign({ sub: admin, type: 'platform_admin' }))
-      .expect(200);
-    await http.get('/gold').query({ organizationId: o }).set('Authorization', user).expect(200);
-    await http.get('/gold').query({ organizationId: other }).set('Authorization', user).expect(403);
-    await http
-      .post('/gold/withdrawals')
+      .get('/gold/awards')
+      .query({ organizationId: o })
       .set('Authorization', user)
-      .send({ quantity: -1 })
+      .expect(200);
+    await http
+      .get('/gold/awards')
+      .query({ organizationId: other })
+      .set('Authorization', bearer({ sub: b.userId, type: 'user' }))
+      .expect(403);
+    await http
+      .post('/gold/registration')
+      .set('Authorization', user)
+      .send({ organizationId: o })
       .expect(400);
-    console.log('PASS HTTP guards, tenant boundary and validation');
+    console.log(
+      'PASS consent, employee isolation, revocation, payment tracking, retired withdrawal routes, roles and award history',
+    );
   } finally {
     await app.close();
   }
-
-  const review = (id, who = admin) => gold.decide(who, id, { action: 'REVIEW' });
-  p = await save('11988888888');
-  assert.equal((await review(w.id)).details.value, '+5511999999999');
-  await assert.rejects(review(w.id, second));
-  await gold.decide(admin, w.id, { action: 'REJECTED', reason: 'Teste local', unpaid: true });
-  assert.equal((await wallet()).gold, 40);
-  const paid = await request(30);
-  await review(paid.id);
-  const decision = decisionInput.parse({
-    action: 'PAID',
-    verified: true,
-    receipt: 'E00000000202612291200' + randomBytes(6).toString('hex').slice(0, 11),
-  });
-  await gold.decide(admin, paid.id, decision);
-  await gold.decide(admin, paid.id, decision);
-  assert.equal((await wallet()).gold, 10);
-  const last = await request(10);
-  await review(last.id);
-  await assert.rejects(gold.decide(admin, last.id, decision));
-  assert.equal((await wallet()).gold, 0);
-  console.log(
-    'PASS conversion rollback, concurrency, isolation, batch credits, retries, Pix snapshot, claims, rejection, settlement, duplicate receipt',
-  );
 })()
   .catch((e) => {
     console.error(e);

@@ -163,6 +163,7 @@ export class AccountDeletionService {
 
       // Nenhuma movimentação de saldo nem alteração do ledger: a revisão de retenção é
       // obrigatória e o histórico de operações permanece protegido por sua cadeia de hashes.
+      await tx.awardContact.deleteMany({ where: { membershipId: { in: membershipIds } } });
       await tx.goldProfile.deleteMany({ where: { userId: user.id } });
       await tx.userRefreshToken.deleteMany({ where: { userId: user.id } });
       await tx.device.deleteMany({ where: { userId: user.id } });

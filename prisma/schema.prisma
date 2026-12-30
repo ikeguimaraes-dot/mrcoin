@@ -367,6 +367,7 @@ model Device {
 /// própria Wallet — coins de organizações diferentes nunca se misturam.
 model Membership {
   goldCredits     GoldCredit[]
+  awardContact    AwardContact?
   goldWithdrawals GoldWithdrawal[]
   rankingConsent  Boolean          @default(false)
   id              String           @id @default(cuid())
@@ -1146,7 +1147,17 @@ model GoldSource {
   @@id([operationId, batchId])
 }
 
+model AwardContact {
+  membershipId String     @id
+  membership   Membership @relation(fields: [membershipId], references: [id])
+  encrypted    String
+  version      String
+  authorizedAt DateTime   @default(now())
+}
+
 model GoldCredit {
+  paidAt       DateTime?
+  paidBy       String?
   operationId  String
   operation    GoldOperation @relation(fields: [operationId], references: [id])
   membershipId String

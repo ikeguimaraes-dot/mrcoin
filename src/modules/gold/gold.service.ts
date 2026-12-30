@@ -37,6 +37,7 @@ export const companyInput = z.discriminatedUnion('kind', [
 const personal = z.object({ organizationId: id, transactionPin: z.string().regex(/^\d{4,6}$/) });
 export const profileInput = personal
   .extend({
+    shareWithEmployer: z.literal(true),
     name: z
       .string()
       .trim()
@@ -52,31 +53,11 @@ export const profileInput = personal
     ]),
   })
   .strict();
-export const withdrawInput = personal
-  .extend({ quantity, version: id, centsPerGold: quantity })
-  .strict();
-export const decisionInput = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('REVIEW') }).strict(),
-  z
-    .object({
-      action: z.literal('REJECTED'),
-      reason: z.string().trim().min(5).max(200),
-      unpaid: z.literal(true),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('PAID'),
-      receipt: z
-        .string()
-        .trim()
-        .regex(/^E\d{8}\d{12}[a-zA-Z0-9]{11}$/),
-      verified: z.literal(true),
-    })
-    .strict(),
-]);
+export const removeInput = personal.strict();
+export const awardInput = z.object({ operationId: id, membershipId: id }).strict();
+export const paidInput = awardInput.extend({ version: id, confirmed: z.literal(true) });
 function rules() {
-  return { coinsPerGold: 1, centsPerGold: 100, minimum: 1 };
+  return { coinsPerGold: 1, centsPerGold: 100 };
 }
 function fail(message: string): never {
   throw new ConflictException(message);
@@ -92,7 +73,6 @@ function decode(s: string) {
     phone: string;
     type: string;
     value: string;
-    cpf: string;
   };
 }
 const active = {
@@ -101,7 +81,7 @@ const active = {
   user: { status: 'ACTIVE' },
   organization: { status: 'ACTIVE' },
 } as const;
-const open = ['PENDING', 'REVIEW'] as const;
+
 async function lock(tx: Tx, org: string) {
   await tx.$queryRaw`SELECT "id" FROM ${databaseTable('Organization')} WHERE "id" = ${org} FOR UPDATE`;
   if (!(await tx.organization.count({ where: { id: org, status: 'ACTIVE' } })))
@@ -133,21 +113,10 @@ async function stock(tx: Tx, organizationId: string) {
   });
   return groups.reduce((a, g) => a + (g.kind === 'CONVERT' ? 1 : -1) * (g._sum.quantity ?? 0), 0);
 }
-async function balance(tx: Tx, membershipId: string) {
-  const credits = await tx.goldCredit.aggregate({
-    where: { membershipId },
-    _sum: { quantity: true },
-  });
-  const used = await tx.goldWithdrawal.aggregate({
-    where: { membershipId, status: { not: 'REJECTED' } },
-    _sum: { quantity: true },
-  });
-  return (credits._sum.quantity ?? 0) - (used._sum.quantity ?? 0);
-}
 async function member(tx: Tx, userId: string, organizationId: string) {
   const m = await tx.membership.findFirst({
     where: { ...active, userId, organizationId },
-    select: { id: true, user: { select: { cpfEncrypted: true, goldProfile: true } } },
+    select: { id: true, awardContact: true, user: { select: { cpfEncrypted: true } } },
   });
   if (!m) throw new ForbiddenException('Carteira de funcionário indisponível.');
   return m;
@@ -180,7 +149,7 @@ export class GoldService {
         const history = await tx.goldOperation.findMany({
           where: { organizationId, kind: { not: 'WITHDRAW' } },
           orderBy: { createdAt: 'desc' },
-          take: 50,
+
           select: {
             id: true,
             kind: true,
@@ -189,6 +158,8 @@ export class GoldService {
             credits: {
               select: {
                 quantity: true,
+                membershipId: true,
+                paidAt: true,
                 membership: { select: { user: { select: { name: true } } } },
               },
             },
@@ -309,47 +280,39 @@ export class GoldService {
     });
   }
   async wallet(userId: string, organizationId: string) {
-    const config = rules();
-    return this.db.$transaction(
-      async (tx) => {
-        const m = await member(tx, userId, organizationId);
-        const p = m.user.goldProfile,
-          info = p ? decode(p.encrypted) : null;
-        const history = await tx.goldWithdrawal.findMany({
-          where: { membershipId: m.id },
-          orderBy: { createdAt: 'desc' },
-          select: {
-            operationId: true,
-            quantity: true,
-            cents: true,
-            status: true,
-            createdAt: true,
-            reason: true,
-            receipt: true,
-          },
-        });
-        return {
-          ...config,
-          gold: await balance(tx, m.id),
-          cpf: maskCpf(decryptCpf(m.user.cpfEncrypted)),
-          profile:
-            p && info
-              ? {
-                  version: p.version,
-                  type: info.type,
-                  ending: info.value.slice(-4),
-                  phone: info.phone.slice(-4),
-                  name: info.name,
-                }
-              : null,
-          history,
-        };
-      },
-      { isolationLevel: 'RepeatableRead' },
-    );
+    return this.db.$transaction(async (tx) => {
+      const m = await member(tx, userId, organizationId);
+      const p = m.awardContact;
+      const info = p ? decode(p.encrypted) : null;
+      const credits = await tx.goldCredit.findMany({
+        where: { membershipId: m.id, operation: { organizationId, kind: 'DISTRIBUTE' } },
+        select: {
+          operationId: true,
+          quantity: true,
+          paidAt: true,
+          operation: { select: { createdAt: true, centsPerGold: true } },
+        },
+        orderBy: { operation: { createdAt: 'desc' } },
+      });
+      return {
+        cpf: maskCpf(decryptCpf(m.user.cpfEncrypted)),
+        profile: info
+          ? {
+              type: info.type,
+              ending: info.value.slice(-4),
+              phone: info.phone.slice(-4),
+              name: info.name,
+            }
+          : null,
+        history: credits.map(({ operation, ...r }) => ({
+          ...r,
+          createdAt: operation.createdAt,
+          cents: r.quantity * operation.centsPerGold,
+        })),
+      };
+    });
   }
   async save(userId: string, input: z.infer<typeof profileInput>) {
-    rules();
     await this.pins.verifyPin(userId, input.transactionPin);
     return this.db.$transaction(async (tx) => {
       await lock(tx, input.organizationId);
@@ -358,154 +321,69 @@ export class GoldService {
         { name, phone, pix } = input;
       const value = pix.type === 'CPF' ? cpf : pix.type === 'PHONE' ? '+55' + phone : pix.value;
       const data = {
-        encrypted: encryptCpf(JSON.stringify({ name, phone, cpf, type: pix.type, value })),
+        encrypted: encryptCpf(JSON.stringify({ name, phone, type: pix.type, value })),
         version: randomUUID(),
+        authorizedAt: new Date(),
       };
-      return tx.goldProfile.upsert({
-        where: { userId },
-        create: { userId, ...data },
+      return tx.awardContact.upsert({
+        where: { membershipId: m.id },
+        create: { membershipId: m.id, ...data },
         update: data,
         select: { version: true },
       });
     });
   }
-  async request(userId: string, k: string | undefined, input: z.infer<typeof withdrawInput>) {
-    const config = rules(),
-      { organizationId, quantity, version, centsPerGold } = input,
-      requestKey = key(k);
-    const intent = JSON.stringify({ quantity, version, centsPerGold });
+
+  async remove(userId: string, input: z.infer<typeof removeInput>) {
     await this.pins.verifyPin(userId, input.transactionPin);
     return this.db.$transaction(async (tx) => {
-      await lock(tx, organizationId);
-      const m = await member(tx, userId, organizationId);
-      const old = await tx.goldOperation.findFirst({
-        where: { organizationId, actorId: userId, requestKey },
-      });
-      if (old) {
-        if (old.intent !== intent) fail('Solicitação diferente com a mesma chave.');
-        return { id: old.id };
-      }
-      const p = m.user.goldProfile;
-      if (
-        !p ||
-        p.version !== version ||
-        decode(p.encrypted).cpf !== decryptCpf(m.user.cpfEncrypted)
-      )
-        fail('Confira o cadastro Pix.');
-      if (
-        centsPerGold !== config.centsPerGold ||
-        quantity < config.minimum ||
-        quantity * centsPerGold > 2147483647
-      )
-        fail('Confira a cotação e o valor mínimo.');
-      if (
-        await tx.goldWithdrawal.count({ where: { membershipId: m.id, status: { in: [...open] } } })
-      )
-        fail('Já há um saque em andamento.');
-      if ((await balance(tx, m.id)) < quantity) fail('Gold Coins insuficientes.');
-      return tx.goldOperation.create({
-        data: {
-          organizationId,
-          actorId: userId,
-          requestKey,
-          intent,
-          kind: 'WITHDRAW',
-          quantity,
-          centsPerGold,
-          coinsPerGold: config.coinsPerGold,
-          withdrawal: {
-            create: {
-              membershipId: m.id,
-              quantity,
-              cents: quantity * centsPerGold,
-              encrypted: p.encrypted,
-            },
-          },
-        },
-        select: { id: true },
-      });
+      await lock(tx, input.organizationId);
+      const m = await member(tx, userId, input.organizationId);
+      await tx.awardContact.deleteMany({ where: { membershipId: m.id } });
+      return { removed: true };
     });
   }
-  async operator(id: string) {
-    if (!(await this.db.platformAdmin.count({ where: { id, status: 'ACTIVE', mfaEnabled: true } })))
-      throw new ForbiddenException();
-  }
-  async queue(actor: string) {
-    await this.operator(actor);
-    const rows = await this.db.goldWithdrawal.findMany({
-      orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
-      select: {
-        operationId: true,
-        cents: true,
-        quantity: true,
-        status: true,
-        createdAt: true,
-        reviewerId: true,
-        receipt: true,
-        operation: { select: { organization: { select: { name: true } } } },
+  private async recipient(
+    tx: Tx,
+    organizationId: string,
+    actor: string,
+    ref: z.infer<typeof awardInput>,
+  ) {
+    await lock(tx, organizationId);
+    await authorizeCompany(tx, organizationId, actor);
+    const credit = await tx.goldCredit.findFirst({
+      where: {
+        operationId: ref.operationId,
+        membershipId: ref.membershipId,
+        operation: { organizationId, kind: 'DISTRIBUTE' },
+        membership: { ...active, organizationId },
+        paidAt: null,
       },
+      select: { membership: { select: { awardContact: true } } },
     });
-    return rows.map(({ reviewerId, operation, ...r }) => ({
-      ...r,
-      company: operation.organization.name,
-      mine: actor === reviewerId,
-    }));
+    if (!credit) throw new ForbiddenException('Premiação indisponível para consulta.');
+    const contact = credit.membership.awardContact;
+    if (!contact)
+      fail('O funcionário ainda não autorizou o envio dos dados Pix para esta empresa.');
+    return contact;
   }
-  async decide(actor: string, operationId: string, d: z.infer<typeof decisionInput>) {
-    await this.operator(actor);
-    return this.db
-      .$transaction(async (tx) => {
-        const row = await tx.goldWithdrawal.findUnique({ where: { operationId } });
-        if (!row) throw new ForbiddenException();
-        if (
-          d.action === row.status &&
-          row.reviewerId === actor &&
-          d.action !== 'REVIEW' &&
-          (d.action === 'PAID' ? d.receipt === row.receipt : d.reason === row.reason)
-        )
-          return { status: row.status };
-        if (!row.encrypted) fail('Saque já concluído.');
-        const review = d.action === 'REVIEW';
-        if (review && row.status === 'REVIEW' && row.reviewerId === actor) {
-          await tx.platformAdminAuditLog.create({
-            data: {
-              platformAdminId: actor,
-              action: 'GOLD_VIEW',
-              payload: { operationId },
-              ip: 'unknown',
-            },
-          });
-          return { status: row.status, details: decode(row.encrypted) };
-        }
-        const result = await tx.goldWithdrawal.updateMany({
-          where: {
-            operationId,
-            status: review ? 'PENDING' : 'REVIEW',
-            reviewerId: review ? null : actor,
-          },
-          data: {
-            status: d.action,
-            reviewerId: actor,
-            encrypted: review ? undefined : null,
-            receipt: d.action === 'PAID' ? d.receipt : undefined,
-            reason: d.action === 'REJECTED' ? d.reason : undefined,
-          },
-        });
-        if (!result.count) fail('Outro operador já assumiu ou concluiu este saque.');
-        await tx.platformAdminAuditLog.create({
-          data: {
-            platformAdminId: actor,
-            action: 'GOLD_' + d.action,
-            payload: { operationId },
-            ip: 'unknown',
-          },
-        });
-        return { status: d.action, details: review ? decode(row.encrypted) : undefined };
-      })
-      .catch((e: unknown) => {
-        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')
-          fail('Identificador Pix já registrado.');
-        throw e;
+  async details(organizationId: string, actor: string, ref: z.infer<typeof awardInput>) {
+    return this.db.$transaction(async (tx) => {
+      const contact = await this.recipient(tx, organizationId, actor, ref);
+      return { ...decode(contact.encrypted), version: contact.version };
+    });
+  }
+  async paid(organizationId: string, actor: string, ref: z.infer<typeof paidInput>) {
+    return this.db.$transaction(async (tx) => {
+      const contact = await this.recipient(tx, organizationId, actor, ref);
+      if (ref.version !== contact.version)
+        fail('O cadastro mudou. Confira os dados atuais antes de registrar o pagamento.');
+      const r = await tx.goldCredit.updateMany({
+        where: { operationId: ref.operationId, membershipId: ref.membershipId, paidAt: null },
+        data: { paidAt: new Date(), paidBy: actor },
       });
+      if (!r.count) fail('Pagamento já informado.');
+      return { recorded: true };
+    });
   }
 }

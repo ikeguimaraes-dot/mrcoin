@@ -17,22 +17,16 @@ import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 import { TenantOrganizationId } from '../../common/decorators/tenant-organization-id.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { UserJwtGuard } from '../../common/guards/user-jwt.guard';
-import {
-  AdminJwtPayload,
-  UserJwtPayload,
-  PlatformAdminJwtPayload,
-} from '../../common/guards/jwt-payload.types';
+import { AdminJwtPayload, UserJwtPayload } from '../../common/guards/jwt-payload.types';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
-import { CurrentPlatformAdmin } from '../platform-admin/decorators/current-platform-admin.decorator';
-import { PlatformAdminAuth } from '../platform-admin/decorators/platform-admin-auth.decorator';
-import { PlatformAdminModule } from '../platform-admin/platform-admin.module';
 import { UsersModule } from '../users/users.module';
 import {
   GoldService,
   profileInput,
   companyInput,
-  withdrawInput,
-  decisionInput,
+  removeInput,
+  awardInput,
+  paidInput,
 } from './gold.service';
 
 @Controller('admin/gold')
@@ -53,12 +47,31 @@ class CompanyGoldController {
   ) {
     return this.gold.move(org, actor.sub, k, input);
   }
+  @Post('recipient')
+  @AdminAuth(AdminRole.OWNER, AdminRole.MANAGER)
+  @Header('Cache-Control', 'private, no-store')
+  details(
+    @TenantOrganizationId() org: string,
+    @CurrentAdmin() actor: AdminJwtPayload,
+    @Body(new ZodValidationPipe(awardInput)) input: z.infer<typeof awardInput>,
+  ) {
+    return this.gold.details(org, actor.sub, input);
+  }
+  @Post('paid')
+  @AdminAuth(AdminRole.OWNER, AdminRole.MANAGER)
+  paid(
+    @TenantOrganizationId() org: string,
+    @CurrentAdmin() actor: AdminJwtPayload,
+    @Body(new ZodValidationPipe(paidInput)) input: z.infer<typeof paidInput>,
+  ) {
+    return this.gold.paid(org, actor.sub, input);
+  }
 }
 @Controller('gold')
 @UseGuards(UserJwtGuard)
 class EmployeeGoldController {
   constructor(private gold: GoldService) {}
-  @Get()
+  @Get('awards')
   @Header('Cache-Control', 'no-store')
   list(
     @CurrentUser() user: UserJwtPayload,
@@ -66,45 +79,24 @@ class EmployeeGoldController {
   ) {
     return this.gold.wallet(user.sub, org);
   }
-  @Post('profile')
+  @Post('registration')
   save(
     @CurrentUser() user: UserJwtPayload,
     @Body(new ZodValidationPipe(profileInput)) input: z.infer<typeof profileInput>,
   ) {
     return this.gold.save(user.sub, input);
   }
-  @Post('withdrawals')
-  request(
+  @Post('registration/remove')
+  remove(
     @CurrentUser() user: UserJwtPayload,
-    @Headers('idempotency-key') k: string | undefined,
-    @Body(new ZodValidationPipe(withdrawInput)) input: z.infer<typeof withdrawInput>,
+    @Body(new ZodValidationPipe(removeInput)) input: z.infer<typeof removeInput>,
   ) {
-    return this.gold.request(user.sub, k, input);
-  }
-}
-@Controller('platform/gold')
-class PaymentController {
-  constructor(private gold: GoldService) {}
-  @Get()
-  @PlatformAdminAuth()
-  @Header('Cache-Control', 'no-store')
-  queue(@CurrentPlatformAdmin() user: PlatformAdminJwtPayload) {
-    return this.gold.queue(user.sub);
-  }
-  @Post(':id')
-  @PlatformAdminAuth()
-  @Header('Cache-Control', 'no-store')
-  decide(
-    @CurrentPlatformAdmin() user: PlatformAdminJwtPayload,
-    @Param('id') id: string,
-    @Body(new ZodValidationPipe(decisionInput)) input: z.infer<typeof decisionInput>,
-  ) {
-    return this.gold.decide(user.sub, id, input);
+    return this.gold.remove(user.sub, input);
   }
 }
 @Module({
-  imports: [UsersModule, PlatformAdminModule],
-  controllers: [PaymentController, EmployeeGoldController, CompanyGoldController],
+  imports: [UsersModule],
+  controllers: [EmployeeGoldController, CompanyGoldController],
   providers: [GoldService],
 })
 export class GoldModule {}
